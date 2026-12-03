@@ -1577,15 +1577,17 @@ export class ImportResolver {
         }
 
         if (!product) {
-
-            throw new ApiError(
-
-                `Product not found : ${dto.particulars}`,
-
-                404
-
-            );
-
+            product = await prisma.product.create({
+                data: {
+                    sku: randomUUID(),
+                    name: canonicalName || String(dto.particulars || "").trim(),
+                    hsnNo: dto.hsnNo,
+                    applicableGST: Number(dto.gstPercent || 0),
+                    baseUnit: (dto.unit as ProductUnit) || ProductUnit.KG,
+                    operationalUnit: (dto.unit as ProductUnit) || ProductUnit.KG,
+                    sellPricePerUnit: Number(dto.rate || 0)
+                }
+            });
         }
 
         this.productCache.set(
@@ -2774,12 +2776,14 @@ export class ImportResolver {
                         row.gstPercent,
 
                     totalAmount:
-                        row.grandTotal > 0
-                            ? row.taxableAmount +
-                            (row.cgst || 0) +
-                            (row.sgst || 0) +
-                            (row.igst || 0)
-                            : row.taxableAmount
+                        Math.round(
+                            (
+                                Number(row.taxableAmount || 0) +
+                                Number(row.cgst || 0) +
+                                Number(row.sgst || 0) +
+                                Number(row.igst || 0)
+                            ) * 100
+                        ) / 100
 
                 }
             })
