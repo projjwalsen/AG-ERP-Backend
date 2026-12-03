@@ -991,7 +991,10 @@ export class PurchaseOrderService {
                     po.agency.id,
 
                 name:
-                    po.agency.name
+                    po.agency.name,
+
+                stateCode:
+                    po.agency.stateCode
             },
 
             branch: {
@@ -1002,7 +1005,10 @@ export class PurchaseOrderService {
                     po.branch.name,
 
                 code:
-                    po.branch.code
+                    po.branch.code,
+
+                stateCode:
+                    po.branch.stateCode
             },
 
             items:
