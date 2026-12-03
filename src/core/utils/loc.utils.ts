@@ -23,6 +23,22 @@ export const isValidIndianPincode = (
     );
 };
 
+// Indian mobile: 10 digits starting 6-9, optionally prefixed with
+// +91, 91, or 0. Spaces and hyphens are ignored. Blank is allowed
+// (the field is optional); callers decide whether it is required.
+export const INDIAN_MOBILE_REGEX = /^(\+91|91|0)?[6-9]\d{9}$/;
+
+export const isValidIndianMobileNumber = (
+    mobileNumber?: string
+) => {
+
+    if (!mobileNumber?.trim()) return true;
+
+    return INDIAN_MOBILE_REGEX.test(
+        mobileNumber.replace(/[\s-]/g, "")
+    );
+};
+
 export function resolveBalanceType(balance: number, nature: LedgerNature): "DR" | "CR" {
     const isNormal = balance >= 0;
     if (nature === LedgerNature.DEBIT)  return isNormal ? "DR" : "CR";
