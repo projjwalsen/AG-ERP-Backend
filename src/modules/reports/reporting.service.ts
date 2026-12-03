@@ -2059,6 +2059,25 @@ export class ReportingService {
             }
         }
 
+        // Outstanding Exp journals (rent payable, salary payable, ...) are
+        // liability heads, not party debtor journals. Folding them into a
+        // same-named Sundry Debtor customer removes them from Current
+        // Liabilities, and the customer row is then dropped by the Tally
+        // debtor allowlist — the balance vanished from the report entirely.
+        const isOutstandingExpRow = (groupId: string) => {
+            let group = groupByIdForMerge.get(groupId);
+            const seen = new Set<string>();
+            while (group && !seen.has(group.id)) {
+                seen.add(group.id);
+                if (
+                    String(group.name).trim().replace(/\s+/g, " ").toUpperCase() ===
+                    "OUTSTANDING EXP"
+                ) return true;
+                group = group.parentId ? groupByIdForMerge.get(group.parentId) : undefined;
+            }
+            return false;
+        };
+
         const legacyJournalRows = new Set<any>();
         for (const row of consolidatedRawLedgerRows) {
             if (row.ledgerCategory !== LedgerType.JOURNAL) continue;
@@ -2070,7 +2089,8 @@ export class ReportingService {
                 tallySundryCreditorGroupIds.has(row.groupId) ||
                 advanceFromSDebtorsGroupIds.has(row.groupId) ||
                 tallyDutiesGroupIds.has(row.groupId) ||
-                tallyUnsecuredLoanGroupIds.has(row.groupId)
+                tallyUnsecuredLoanGroupIds.has(row.groupId) ||
+                isOutstandingExpRow(row.groupId)
             ) continue;
 
             const target = customerRowsByParty.get(
@@ -2250,6 +2270,7 @@ export class ReportingService {
             })
         ]);
         const typeBySaleId = new Map<string, string>();
+        
         const conflictingSaleIds = new Set<string>();
 
         for (const transaction of typedSaleTransactions) {
@@ -2277,8 +2298,8 @@ export class ReportingService {
                 !String(ledger.code || "").startsWith("SALES-TYPE-")
             )
             .map(ledger => ledger.id);
-        const genericTypedSalesEntries =
-            typeBySaleId.size > 0 && genericSalesLedgerIds.length > 0
+        const genericSalesEntries =
+            genericSalesLedgerIds.length > 0
                 ? await prisma.ledgerEntry.findMany({
                     where: {
                         AND: [
@@ -2286,7 +2307,6 @@ export class ReportingService {
                             { ledgerId: { in: genericSalesLedgerIds } },
                             {
                                 voucher: {
-                                    sourceId: { in: [...typeBySaleId.keys()] },
                                     voucherType: VoucherType.SALE,
                                     voucherDate: { lte: endDate }
                                 }
@@ -2300,14 +2320,73 @@ export class ReportingService {
                     }
                 })
                 : [];
+
+        // Sales imported through the sales register carry no typed
+        // Transaction (that only arrives with the Day Book import), so
+        // without a fallback their entire credit stays on the generic
+        // sales ledger — which this report deliberately hides — and
+        // Sales Accounts disappears (all of FY 2026-27). Show such sales
+        // under a plain "SALES" head, but only when the sale is not
+        // already represented elsewhere in this Trial Balance:
+        //  - the voucher must not credit a tax/output ledger (then the
+        //    income is already represented elsewhere, e.g. the FY 2025-26
+        //    hiring-charge invoices sitting in Indirect Incomes), and
+        //  - the debit must sit on a real party/bank ledger, not only on
+        //    a "PARTY NOT RECORDED" placeholder.
+        // Typed transactions always take precedence per sale.
+        const fallbackTypeBySaleId = new Map<string, string>();
+        const untypedSaleIds = [...new Set(
+            genericSalesEntries
+                .map(entry => entry.voucher.sourceId)
+                .filter((saleId): saleId is string => !!saleId && !typeBySaleId.has(saleId))
+        )];
+        if (untypedSaleIds.length > 0) {
+            const candidateVouchers = await prisma.voucher.findMany({
+                where: {
+                    sourceId: { in: untypedSaleIds },
+                    voucherType: VoucherType.SALE
+                },
+                select: {
+                    sourceId: true,
+                    entries: {
+                        select: {
+                            entryType: true,
+                            ledger: { select: { name: true, category: true } }
+                        }
+                    }
+                }
+            });
+            const taxLedgerEntry = /OUTPUT|IGST|CGST|SGST/i;
+            for (const voucher of candidateVouchers) {
+                if (!voucher.sourceId || fallbackTypeBySaleId.has(voucher.sourceId)) continue;
+                const creditsTaxLedger = voucher.entries.some(entry =>
+                    entry.entryType === EntryType.CREDIT &&
+                    taxLedgerEntry.test(String(entry.ledger.name || ""))
+                );
+                if (creditsTaxLedger) continue;
+                const hasRealDebit = voucher.entries.some(entry =>
+                    entry.entryType === EntryType.DEBIT &&
+                    (entry.ledger.category === LedgerType.BANK ||
+                        entry.ledger.category === LedgerType.CASH ||
+                        ((entry.ledger.category === LedgerType.CUSTOMER ||
+                            entry.ledger.category === LedgerType.JOURNAL) &&
+                            !/NOT RECORDED/i.test(String(entry.ledger.name || ""))))
+                );
+                if (hasRealDebit) {
+                    fallbackTypeBySaleId.set(voucher.sourceId, "SALES");
+                }
+            }
+        }
+
         const salesGroup = ledgerGroups.find(group => group.code === "SALES");
         const typedSalesMovements = new Map<string, {
             prior: { debit: number; credit: number };
             period: { debit: number; credit: number };
         }>();
 
-        for (const entry of genericTypedSalesEntries) {
-            const type = typeBySaleId.get(entry.voucher.sourceId);
+        for (const entry of genericSalesEntries) {
+            const type = typeBySaleId.get(entry.voucher.sourceId) ??
+                fallbackTypeBySaleId.get(entry.voucher.sourceId);
             if (!type) continue;
             if (hardDateFilter && entry.voucher.voucherDate < startDate) continue;
             const current = typedSalesMovements.get(type) || {
