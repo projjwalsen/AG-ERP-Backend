@@ -30,6 +30,16 @@ type PurchaseItemPayload = {
     totalAmount?: number;
 }
 
+function optionalDate(value?: Date | string | null): Date | undefined {
+    if (value == null) return undefined;
+    if (typeof value === "string" && value.trim() === "") return undefined;
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+        throw new ApiError("Invalid date. Use a real calendar date.", 400);
+    }
+    return date;
+}
+
 type PurchaseTransportPayload = {
 
     purchaseOrderNo?: string;
@@ -579,26 +589,21 @@ export class PurchaseService {
 
                             ...payload.transport,
 
-                            purchaseOrderDate:
+                            purchaseOrderDate: optionalDate(
                                 payload.transport.purchaseOrderDate
-                                ? new Date(
-                                    payload.transport.purchaseOrderDate
-                                )
-                                :undefined,
+                            ),
 
-                            receiptNoteDate:
+                            receiptNoteDate: optionalDate(
                                 payload.transport.receiptNoteDate
-                                ? new Date(
-                                    payload.transport.receiptNoteDate
-                                )
-                                :undefined,
+                            ),
 
-                            billOfEntryDate:
+                            lrDate: optionalDate(
+                                payload.transport.lrDate
+                            ),
+
+                            billOfEntryDate: optionalDate(
                                 payload.transport.billOfEntryDate
-                                ? new Date(
-                                    payload.transport.billOfEntryDate
-                                )
-                                :undefined
+                            ),
 
                         }
 
