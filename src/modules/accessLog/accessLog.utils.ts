@@ -1,11 +1,38 @@
+import { networkInterfaces } from "os";
 import { Request } from "express";
 
 const MAX_METADATA_BYTES = 2 * 1024;
+
+const isLoopback = (ip: string) =>
+    ip === "::1" || ip === "localhost" || ip.startsWith("127.");
+
+/**
+ * Primary LAN IPv4 of the machine running this server, cached after the
+ * first lookup. Used when a request comes from localhost itself (local
+ * dev / same-machine browser), where the only peer address available is
+ * 127.0.0.1 / ::1 — the log should show the machine's real IP instead.
+ */
+let cachedHostIp: string | null | undefined;
+const hostLanIp = (): string | null => {
+    if (cachedHostIp !== undefined) return cachedHostIp;
+    cachedHostIp = null;
+    for (const entries of Object.values(networkInterfaces())) {
+        for (const entry of entries || []) {
+            if (entry && entry.family === "IPv4" && !entry.internal) {
+                cachedHostIp = entry.address;
+                return cachedHostIp;
+            }
+        }
+    }
+    return cachedHostIp;
+};
 
 /**
  * Best-effort client IP.
  * Prefers the first x-forwarded-for hop (set by the hosting proxy), then
  * req.ip / socket address. IPv4-mapped IPv6 prefixes are stripped.
+ * A loopback result (request from the server machine itself) is replaced
+ * with that machine's LAN IP so logs never show 127.0.0.1 / ::1.
  */
 export const getClientIp = (req: Request): string | null => {
     const forwarded = req.headers["x-forwarded-for"];
@@ -20,7 +47,8 @@ export const getClientIp = (req: Request): string | null => {
 
     if (!raw) return null;
 
-    return raw.replace(/^::ffff:/i, "").slice(0, 64);
+    const ip = raw.replace(/^::ffff:/i, "").slice(0, 64);
+    return isLoopback(ip) ? (hostLanIp() ?? ip) : ip;
 };
 
 /**

@@ -4,10 +4,20 @@ import {
     authMiddleware,
     checkPermission
 } from "../../core/middleware/auth";
+import { auditLog } from "../accessLog";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** "Created Debit/Credit Note PDN/..." — approve may answer with a PDF
+ *  instead of JSON, in which case the default description is used. */
+const noteDescription = (verb: string) => ({ responseBody }: any) => {
+    const noteNo = responseBody?.data?.note?.noteNo;
+    return typeof noteNo === "string" && noteNo
+        ? `${verb} Debit/Credit Note ${noteNo}`
+        : undefined;
+};
 
 
 /**
@@ -269,6 +279,7 @@ router.get(
 router.post(
     "/",
     checkPermission("DRCR_NOTE:WRITE"),
+    auditLog({ module: "DRCR_NOTE", operation: "CREATE", entityType: "DebitCreditNote", entityLabel: "Debit/Credit Note", describe: noteDescription("Created") }),
     controller.createNote
 );
 
@@ -519,6 +530,7 @@ router.get(
 router.patch(
     "/:noteId",
     checkPermission("DRCR_NOTE:WRITE"),
+    auditLog({ module: "DRCR_NOTE", operation: "UPDATE", entityType: "DebitCreditNote", entityLabel: "Debit/Credit Note", describe: noteDescription("Updated") }),
     controller.updateNote
 );
 
@@ -612,6 +624,7 @@ router.get(
 router.patch(
     "/:noteId/approve",
     checkPermission("DRCR_NOTE:APPROVE"),
+    auditLog({ module: "DRCR_NOTE", operation: "APPROVE", entityType: "DebitCreditNote", entityLabel: "Debit/Credit Note", describe: noteDescription("Approved") }),
     controller.approveNote
 );
 
@@ -741,6 +754,7 @@ router.patch(
 router.patch(
     "/:noteId/reject",
     checkPermission("DRCR_NOTE:APPROVE"),
+    auditLog({ module: "DRCR_NOTE", operation: "REJECT", entityType: "DebitCreditNote", entityLabel: "Debit/Credit Note", describe: noteDescription("Rejected") }),
     controller.rejectNote
 );
 
