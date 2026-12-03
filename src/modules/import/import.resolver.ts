@@ -15,11 +15,13 @@ import { SalesService } from "../sales/sales.service";
 import { randomUUID } from "crypto";
 import {
     buildTransactionImportKey,
+    deriveImportedPurchaseType,
     importedPurchaseNotePosting,
     importedTransactionTypeFromPath,
     normalizeImportedTransactionPath,
     normalizeImportedPartyName,
-    normalizeImportedTransactionType
+    normalizeImportedTransactionType,
+    singleSidedImportAmount
 } from "./transaction-import.utils";
 
 export type JournalImportCache = {
@@ -4496,9 +4498,18 @@ export class ImportResolver {
         // does not assign it to a Sales Accounts ledger. The source ledger
         // row (for example R/OFF) remains the journal-side classification.
 
-        if (dto.debitAmount > 0 || dto.creditAmount <= 0) {
+        // Day Book Tax Invoice rows debit the customer with the invoice
+        // amount (the sale itself, already imported from the Sales
+        // Register); receipt-style rows credit it instead. Accept either
+        // single-sided amount as the settlement amount, but reject rows
+        // carrying both sides or neither.
+        const amount = singleSidedImportAmount(
+            dto.debitAmount,
+            dto.creditAmount
+        );
+        if (amount === null) {
             throw new Error(
-                `Sales receipt ${dto.voucherNo} must have only a positive Credit amount`
+                `Sales receipt ${dto.voucherNo} must have exactly one positive Debit or Credit amount`
             );
         }
 
@@ -4511,7 +4522,7 @@ export class ImportResolver {
             dto.otherReferenceNo,
             dto.date?.toISOString().slice(0, 10) || "",
             importedType,
-            dto.creditAmount
+            amount
         );
 
         return {
@@ -4537,7 +4548,7 @@ export class ImportResolver {
                 sale.id,
 
             amount:
-                dto.creditAmount,
+                amount,
 
             paymentMode: PaymentMode.ONLINE,
             paymentThrough: PaymentType.CHEQUE,
@@ -4574,17 +4585,26 @@ export class ImportResolver {
 
         }
 
+        // `Type` is an optional Excel column naming the Purchase Account
+        // head (GST/IGST Purchase). Day Book exports never carry it, and the
+        // Purchase was already imported with its GST breakup stored, so
+        // derive the head from the Purchase itself and skip the ledger
+        // reassignment when neither source gives one (same treatment the
+        // Sale path gives a blank Type). The import key below deliberately
+        // keeps using only the file-supplied type so the outer dedupe check
+        // in importInvoiceTransaction and this one stay identical.
         const importedType = normalizeImportedTransactionType(
             dto.accountingVoucherType
         );
-        if (!importedType) {
-            throw new Error(`Purchase ${dto.voucherNo} requires a valid Type column`);
-        }
+        const effectiveType =
+            importedType || deriveImportedPurchaseType(purchase);
 
-        await LedgerService.assignPurchaseToImportedType(
-            purchase.id,
-            importedType
-        );
+        if (effectiveType) {
+            await LedgerService.assignPurchaseToImportedType(
+                purchase.id,
+                effectiveType
+            );
+        }
 
         const bankAccount = await this.resolveImportedBankAccount(purchase.branchId);
         const paymentThrough = PaymentType.CHEQUE;
@@ -4622,7 +4642,7 @@ export class ImportResolver {
                 where: { id: legacyTransaction.id },
                 data: {
                     importKey,
-                    type: importedType,
+                    type: effectiveType || legacyTransaction.type || undefined,
                     transactionDate: dto.date || legacyTransaction.createdAt,
                     bankAccountId: bankAccount.id
                 }
@@ -4687,7 +4707,7 @@ export class ImportResolver {
             paymentThrough,
             referenceNo: `CHQ-${randomUUID().slice(0, 12).toUpperCase()}`,
             voucherType: VoucherType.BANK_PAYMENT,
-            type: importedType,
+            type: effectiveType || undefined,
             importKey,
             transactionDate: dto.date || new Date(),
 

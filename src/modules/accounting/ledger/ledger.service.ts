@@ -4067,9 +4067,21 @@ export class LedgerService {
             },
             select: {
                 entryType: true,
-                amount: true
+                amount: true,
+                voucher: { select: { voucherDate: true } }
             }
         });
+
+        // A synthetic Opening Balance row may only represent a real
+        // OPENING_BALANCE voucher posted before the selected period. Prior
+        // activity alone (e.g. last FY's payments) must not be presented as
+        // an Opening Balance voucher in a date-filtered statement.
+        const hasPriorOpeningBalanceVoucher = Boolean(
+            startDate &&
+            openingBalanceVoucherEntries.some(
+                entry => entry.voucher.voucherDate < startDate
+            )
+        );
 
         let openingDebit = 0;
         let openingCredit = 0;
@@ -4128,9 +4140,11 @@ export class LedgerService {
             return true;
         });
 
-        // Synthetic row for true prior passbook opening (all voucher types
-        // before startDate). Period OPN vouchers stay as normal rows.
-        if (startDate && (priorOnlyDebit !== 0 || priorOnlyCredit !== 0)) {
+        // Synthetic row for a real prior Opening Balance voucher only.
+        // Without one, a date-filtered statement starts directly with the
+        // period's vouchers; prior activity is not shown as an Opening
+        // Balance row. Period OPN vouchers stay as normal rows.
+        if (startDate && hasPriorOpeningBalanceVoucher && (priorOnlyDebit !== 0 || priorOnlyCredit !== 0)) {
             statementRows.push({
                 type: "OPENING",
                 date: startDate,
