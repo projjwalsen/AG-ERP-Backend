@@ -24,6 +24,7 @@ export type CreateAgencyInput = {
     state?: string;
     stateCode: string;
     pinCode: string;
+    panNo?: string;
 
     branches?: AgencyBranchInput[];
 }
@@ -126,6 +127,11 @@ export class AgencyService {
             );
         }
 
+        const panNo = payload.panNo?.trim().toUpperCase() || null;
+        if (panNo && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)) {
+            throw new ApiError("Invalid PAN format", 400);
+        }
+
         const agency = await prisma.$transaction(async (tx) => {
             const createdAgency = await tx.agency.create({
                 data: {
@@ -141,6 +147,7 @@ export class AgencyService {
                     state: normalizeState,
                     stateCode: derivedCode,
                     pinCode: payload.pinCode?.trim(),
+                    panNo,
 
                     isActive: true,
                 },
@@ -158,6 +165,7 @@ export class AgencyService {
                     state: true,
                     stateCode: true,
                     pinCode: true,
+                    panNo: true,
                     isActive: true,
                     createdAt: true,
                 }
@@ -263,6 +271,7 @@ export class AgencyService {
                     state: true,
                     stateCode: true,
                     pinCode: true,
+                    panNo: true,
                     isActive: true,
                     branches: {
                         select: {
@@ -362,6 +371,7 @@ export class AgencyService {
                 state: true,
                 stateCode: true,
                 pinCode: true,
+                panNo: true,
 
                 isActive: true,
                 createdAt: true,
@@ -510,6 +520,13 @@ export class AgencyService {
             );
         }
 
+        const panNo = payload.panNo === undefined
+            ? undefined
+            : payload.panNo.trim().toUpperCase() || null;
+        if (panNo && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)) {
+            throw new ApiError("Invalid PAN format", 400);
+        }
+
         const updatedAgency = await prisma.$transaction(async (tx) => {
              const agency = await tx.agency.update({
                 where: { id: agencyId },
@@ -528,6 +545,7 @@ export class AgencyService {
                     state: normalizedState,
                     stateCode: derivedStateCode,
                     pinCode: payload.pinCode,
+                    panNo,
                 },
                 select: {
                     id: true,
@@ -543,6 +561,7 @@ export class AgencyService {
                     state: true,
                     stateCode: true,
                     pinCode: true,
+                    panNo: true,
                     isActive: true,
                     updatedAt: true,
                 },

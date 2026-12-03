@@ -449,46 +449,71 @@ export class ExcelImportService {
             .trim();
     }
 
-    private static isSalesPartyHeaderRow(
-        row: Record<string, any>,
-        nextRow: Record<string, any>
-    ): boolean {
-        const particulars = String(
-            this.getValue(row, "Particulars") || ""
-        ).trim();
+    /**
+     * A Tally ledger row often repeats the buyer and then adds a broker
+     * or branch, for example "S. K. TRADERS (SAMEER SAYED)". That row is
+     * the customer, not a product.
+     */
+    private static partyNamesMatch(particulars: any, party: any): boolean {
+        const left = this.normalizePartyHeader(particulars);
+        const right = this.normalizePartyHeader(party);
+        if (!left || !right) return false;
+        if (left === right) return true;
 
+        if (!left.startsWith(right)) return false;
+        const rest = left.slice(right.length).trim();
+        return rest === "" || /^[(\-\/]/.test(rest);
+    }
+
+    private static salesRowMatchesParty(row: Record<string, any>): boolean {
+        const particulars = this.getValue(row, "Particulars");
         const parties = [
             this.getValue(row, "Buyer"),
             this.getValue(row, "Consignee"),
             this.getValue(row, "Supplier")
-        ]
-            .filter(Boolean)
-            .map(value => this.normalizePartyHeader(value));
+        ];
 
-        const normalizedParticulars =
-            this.normalizePartyHeader(particulars);
+        return parties.some(party => this.partyNamesMatch(particulars, party));
+    }
 
-        const nextProduct = String(
-            this.getValue(nextRow, "Particulars") || ""
-        ).trim();
+    private static salesHeaderHasInventoryLine(
+        rows: Record<string, any>[],
+        headerIndex: number
+    ): boolean {
+        for (let index = headerIndex + 1; index < rows.length; index++) {
+            if (this.purchaseVoucherNo(rows[index])) return false;
+            if (this.isPurchaseProductLine(rows[index])) return true;
+        }
 
-        const nextQuantity = this.toNumber(
-            this.getValue(nextRow, "Quantity")
-        );
-        const nextRate = this.toNumber(
-            this.getValue(nextRow, "Rate")
-        );
-        const nextValue = this.toNumber(
-            this.getValue(nextRow, "Value")
-        );
+        return false;
+    }
 
-        return Boolean(
-            normalizedParticulars &&
-            parties.includes(normalizedParticulars) &&
-            !this.getValue(nextRow, "Voucher No", "Vch No") &&
-            nextProduct &&
-            (nextQuantity > 0 || nextRate > 0 || nextValue > 0)
-        );
+    private static salesRowHasBillAmount(row: Record<string, any>): boolean {
+        const fields = [
+            "Gross Total",
+            "Grand Total",
+            "Value",
+            "Output CGST 9%",
+            "Output SGST 9%",
+            "Output CGST 2.5%",
+            "Output SGST 2.5%",
+            "Output IGST 18%",
+            "Input IGST 18%",
+            "Job Work Charges",
+            "Hiring Charges for Micro Surfacing Paver",
+            "Scrap Drums (Interstate Sales)"
+        ];
+
+        return fields.some(field => this.toNumber(this.getValue(row, field)) !== 0);
+    }
+
+    private static isSalesPartyHeaderRow(
+        row: Record<string, any>,
+        rows: Record<string, any>[],
+        index: number
+    ): boolean {
+        return this.salesRowMatchesParty(row) &&
+            this.salesHeaderHasInventoryLine(rows, index);
     }
 
     private static getNarrationLineKind(row: Record<string, any>): "HIRING_CHARGE" | "SCRAP" | undefined {
@@ -584,6 +609,154 @@ export class ExcelImportService {
         return { kind, productName, quantity, unit, rate: derivedRate, amount: accountingAmount };
     }
 
+    private static purchaseVoucherNo(row: Record<string, any>): string {
+        return String(
+            this.getValue(row, "Voucher No", "Vch No") || ""
+        ).trim();
+    }
+
+    /**
+     * Tally purchase registers put the supplier and the bill totals on the
+     * voucher row, then one inventory row per product underneath it.
+     * A product row has no voucher number and its own quantity, rate, or value.
+     */
+    private static isPurchaseProductLine(row: Record<string, any>): boolean {
+        if (!row || this.purchaseVoucherNo(row)) return false;
+
+        const product = String(
+            this.getValue(row, "Particulars") || ""
+        ).trim();
+
+        if (!product || this.isTotalRow(row, product)) return false;
+
+        return (
+            this.toNumber(this.getValue(row, "Quantity")) > 0 ||
+            this.toNumber(this.getValue(row, "Rate")) > 0 ||
+            this.toNumber(this.getValue(row, "Value")) > 0
+        );
+    }
+
+    private static purchaseHeaderHasProductLines(
+        rows: Record<string, any>[],
+        headerIndex: number
+    ): boolean {
+        for (let index = headerIndex + 1; index < rows.length; index++) {
+            if (this.purchaseVoucherNo(rows[index])) return false;
+            if (this.isPurchaseProductLine(rows[index])) return true;
+        }
+
+        return false;
+    }
+
+    private static isFirstPurchaseProductLine(
+        rows: Record<string, any>[],
+        index: number
+    ): boolean {
+        for (let cursor = index - 1; cursor >= 0; cursor--) {
+            if (this.purchaseVoucherNo(rows[cursor])) return true;
+            if (this.isPurchaseProductLine(rows[cursor])) return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Copy the voucher header onto a product row.
+     * The first product keeps the bill GST, round-off, and gross total.
+     * Later products keep only their own quantity, rate, and value so the
+     * bill tax is not added once per line.
+     */
+    private static mergePurchaseProductRow(
+        headerRow: Record<string, any>,
+        detailRow: Record<string, any>,
+        keepVoucherTotals: boolean
+    ): Record<string, any> {
+        const inheritedRow = { ...headerRow };
+        const lineFields = new Set([
+            "particulars",
+            "quantity",
+            "rate",
+            "value"
+        ]);
+
+        for (const field of Object.keys(inheritedRow)) {
+            const key = this.normalizeHeader(field);
+            const isVoucherTotal =
+                /(?:^|\b)(?:input |output )?(?:cgst|sgst|igst)\b/i.test(key) ||
+                /gross total|grand total|^r\/off$|round ?off|^tcs(?: amount| amt)?$/i.test(key);
+
+            if (lineFields.has(key) || (!keepVoucherTotals && isVoucherTotal)) {
+                inheritedRow[field] = "";
+            }
+        }
+
+        for (const [key, value] of Object.entries(detailRow)) {
+            if (
+                value !== undefined &&
+                value !== null &&
+                String(value).trim() !== ""
+            ) {
+                inheritedRow[key] = value;
+            }
+        }
+
+        return inheritedRow;
+    }
+
+    /**
+     * Purchase registers keep GST on the voucher row. Once every product is
+     * its own item, split that GST by taxable value so the items still add
+     * up to the bill. The last item takes the remaining paise.
+     */
+    private static distributePurchaseGst(itemRows: ExcelRowDTO[]): void {
+        const rowsWithGst = itemRows.filter(row =>
+            (row.cgst || 0) !== 0 ||
+            (row.sgst || 0) !== 0 ||
+            (row.igst || 0) !== 0
+        );
+
+        if (rowsWithGst.length !== 1) return;
+
+        const source = rowsWithGst[0];
+        const cgst = source.cgst || 0;
+        const sgst = source.sgst || 0;
+        const igst = source.igst || 0;
+        const taxableTotal = this.money(
+            itemRows.reduce(
+                (sum, row) => sum + (row.taxableAmount || 0),
+                0
+            )
+        );
+
+        if (taxableTotal <= 0) return;
+
+        let remainingCgst = cgst;
+        let remainingSgst = sgst;
+        let remainingIgst = igst;
+
+        itemRows.forEach((row, index) => {
+            const isLast = index === itemRows.length - 1;
+            const share = (row.taxableAmount || 0) / taxableTotal;
+
+            row.cgst = isLast ? this.money(remainingCgst) : this.money(cgst * share);
+            row.sgst = isLast ? this.money(remainingSgst) : this.money(sgst * share);
+            row.igst = isLast ? this.money(remainingIgst) : this.money(igst * share);
+
+            remainingCgst = this.money(remainingCgst - (row.cgst || 0));
+            remainingSgst = this.money(remainingSgst - (row.sgst || 0));
+            remainingIgst = this.money(remainingIgst - (row.igst || 0));
+
+            const gstAmount = this.money(
+                (row.cgst || 0) + (row.sgst || 0) + (row.igst || 0)
+            );
+
+            row.gstPercent =
+                (row.taxableAmount || 0) > 0
+                    ? Number(((gstAmount / row.taxableAmount) * 100).toFixed(2))
+                    : 0;
+        });
+    }
+
     private static mergeSalesContinuationRow(
         headerRow: Record<string, any>,
         detailRow: Record<string, any>
@@ -662,45 +835,36 @@ export class ExcelImportService {
 
                 if (
                     type === "SALE" &&
-                    this.isSalesPartyHeaderRow(
-                        row,
-                        rows[index + 1] || {}
-                    ) &&
-                    !this.getNarrationLineKind(row)
+                    this.isSalesPartyHeaderRow(row, rows, index)
                 ) {
                     return null as any;
                 }
 
-                if (type === "PURCHASE" && !isRcmPurchase) {
-                    const nextRow = rows[index + 1] || {};
-                    const nextProduct = String(
-                        this.getValue(nextRow, "Particulars") || ""
-                    ).trim();
-
-                    if (
-                        !this.getValue(nextRow, "Voucher No") &&
-                        nextProduct &&
-                        (
-                            this.toNumber(this.getValue(nextRow, "Quantity")) > 0 ||
-                            this.toNumber(this.getValue(nextRow, "Rate")) > 0 ||
-                            this.toNumber(this.getValue(nextRow, "Value")) > 0
-                        )
-                    ) {
-                        const inheritedRow = { ...row };
-
-                        for (const [key, value] of Object.entries(nextRow)) {
-                            if (
-                                value !== undefined &&
-                                value !== null &&
-                                String(value).trim() !== ""
-                            ) {
-                                inheritedRow[key] = value;
-                            }
-                        }
-
-                        row = inheritedRow;
-                    }
+                if (
+                    type === "PURCHASE" &&
+                    !isRcmPurchase &&
+                    this.purchaseHeaderHasProductLines(rows, index)
+                ) {
+                    return null as any;
                 }
+            } else if (
+                currentVoucherRow &&
+                type === "PURCHASE" &&
+                !String(
+                    this.getValue(currentVoucherRow, "Voucher Type", "Vch Type") || ""
+                )
+                    .toUpperCase()
+                    .includes("RCM PURCHASE")
+            ) {
+                if (!this.isPurchaseProductLine(row)) {
+                    return null as any;
+                }
+
+                row = this.mergePurchaseProductRow(
+                    currentVoucherRow,
+                    row,
+                    this.isFirstPurchaseProductLine(rows, index)
+                );
             } else if (currentVoucherRow && type === "SALE") {
                 const continuationProduct = String(
                     this.getValue(row, "Particulars") || ""
@@ -830,11 +994,12 @@ export class ExcelImportService {
              */
             if (
                 type === "SALE" &&
-                normalizedProduct &&
-                agencyName &&
-                normalizedProduct ===
-                    this.normalizePartyHeader(agencyName) &&
-                !narrationItem
+                this.partyNamesMatch(productName, agencyName) &&
+                !narrationItem &&
+                (
+                    this.salesHeaderHasInventoryLine(rows, index) ||
+                    !this.salesRowHasBillAmount(row)
+                )
             ) {
                 return null as any;
             }
@@ -1496,6 +1661,10 @@ export class ExcelImportService {
                     row.lineKind !== "HIRING_CHARGE" &&
                     Boolean(row.particulars?.trim())
                 );
+
+            if (type === "PURCHASE" && !isRcmPurchase && itemRows.length > 1) {
+                this.distributePurchaseGst(itemRows);
+            }
 
             /**
              * RCM Purchase is calculated from its financial values.

@@ -56,6 +56,10 @@ type SaleTransportPayload = {
 
     vehicleOrFlightNo?: string;
 
+    transporterId?: string;
+
+    transporterName?: string;
+
     billOfLadingNo?: string;
 
     /** Export */
@@ -95,6 +99,7 @@ type CreateSalesPayload = {
     referenceDate?: string;
 
     transport?: SaleTransportPayload;
+    bankAccountId?: string;
     roundOffAmount?:number;
     tcsAmount?: number;
     voucherDate?: string;
@@ -446,6 +451,24 @@ export class SalesService {
         if(!branch.isActive){
             throw new ApiError("Branch is not active", 400);
         }
+
+        const bankAccountId = payload.bankAccountId?.trim() || undefined;
+        if (bankAccountId) {
+            const bankAccount = await prisma.bankAccount.findFirst({
+                where: {
+                    id: bankAccountId,
+                    branchId: payload.branchId,
+                    isActive: true
+                }
+            });
+            if (!bankAccount) {
+                throw new ApiError(
+                    "Bank account is not available for this branch",
+                    400
+                );
+            }
+        }
+        payload.bankAccountId = bankAccountId;
 
         const setting = await prisma.setting.findFirst();
         const allowNegativeStock = setting?.allowNegativeInventory ?? false;
@@ -914,6 +937,9 @@ export class SalesService {
 
                 grandTotal,
 
+                bankAccountId:
+                    payload.bankAccountId,
+
                 transport:{
 
                     create:{
@@ -948,6 +974,12 @@ export class SalesService {
 
                         vehicleOrFlightNo:
                             payload.transport?.vehicleOrFlightNo,
+
+                        transporterId:
+                            payload.transport?.transporterId?.trim() || undefined,
+
+                        transporterName:
+                            payload.transport?.transporterName?.trim() || undefined,
 
                         billOfLadingNo:
                             payload.transport?.billOfLadingNo,
@@ -1283,6 +1315,8 @@ export class SalesService {
                             despatchThrough: payload.transport.despatchThrough,
                             destination: payload.transport.destination,
                             vehicleOrFlightNo: payload.transport.vehicleOrFlightNo,
+                            transporterId: payload.transport.transporterId?.trim() || undefined,
+                            transporterName: payload.transport.transporterName?.trim() || undefined,
                             billOfLadingNo: payload.transport.billOfLadingNo,
                             portOfLoading: payload.transport.portOfLoading,
                             portOfDischarge: payload.transport.portOfDischarge,
@@ -1717,6 +1751,25 @@ export class SalesService {
                 throw new ApiError("Agency not found", 404);
             }
 
+            const bankAccountId = payload.bankAccountId === undefined
+                ? undefined
+                : payload.bankAccountId.trim() || null;
+            if (bankAccountId) {
+                const bankAccount = await tx.bankAccount.findFirst({
+                    where: {
+                        id: bankAccountId,
+                        branchId,
+                        isActive: true
+                    }
+                });
+                if (!bankAccount) {
+                    throw new ApiError(
+                        "Bank account is not available for this branch",
+                        400
+                    );
+                }
+            }
+
             /**
              * GST totals
              */
@@ -1897,6 +1950,10 @@ export class SalesService {
                         }
                     },
 
+                    ...(bankAccountId !== undefined
+                        ? { bankAccountId }
+                        : {}),
+
                     remarks:
                         payload.remarks !== undefined
                             ? payload.remarks.trim()
@@ -2017,6 +2074,12 @@ export class SalesService {
                         vehicleOrFlightNo:
                             payload.transport.vehicleOrFlightNo,
 
+                        transporterId:
+                            payload.transport.transporterId?.trim() || null,
+
+                        transporterName:
+                            payload.transport.transporterName?.trim() || null,
+
                         billOfLadingNo:
                             payload.transport.billOfLadingNo,
 
@@ -2076,6 +2139,12 @@ export class SalesService {
 
                         vehicleOrFlightNo:
                             payload.transport.vehicleOrFlightNo,
+
+                        transporterId:
+                            payload.transport.transporterId?.trim() || null,
+
+                        transporterName:
+                            payload.transport.transporterName?.trim() || null,
 
                         billOfLadingNo:
                             payload.transport.billOfLadingNo,

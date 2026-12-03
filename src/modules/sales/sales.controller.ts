@@ -29,6 +29,8 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
 
             transport,
 
+            bankAccountId,
+
             items
         } = req.body;
 
@@ -58,6 +60,8 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             roundOffAmount,
 
             transport,
+
+            bankAccountId,
 
         items
         });
@@ -184,6 +188,8 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
 
             transport,
 
+            bankAccountId,
+
             items
         } = req.body;
 
@@ -214,6 +220,8 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             roundOffAmount,
 
             transport,
+
+            bankAccountId,
 
             items
         });

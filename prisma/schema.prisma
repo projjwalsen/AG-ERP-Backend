@@ -134,6 +134,7 @@ model BankAccount {
 
   agencies     Agency[]
   transactions Transaction[]
+  sales        Sale[]
 
   @@index([branchId])
   @@index([accountNumber])
@@ -673,6 +674,8 @@ model PurchaseTransport {
 
   lrNo String?
 
+  lrDate DateTime?
+
   dispatchThrough String?
 
   destination String?
@@ -791,6 +794,9 @@ model Sale {
 
   approvedAt DateTime?
 
+  bankAccountId String?
+  bankAccount   BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
   items SalesItem[]
 
   // Product Ledger Entries (for product movement history)
@@ -808,6 +814,7 @@ model Sale {
   @@index([agencyId])
   @@index([branchId])
   @@index([status])
+  @@index([bankAccountId])
 }
 
 model SaleTransport {
@@ -834,6 +841,10 @@ model SaleTransport {
   destination String?
 
   vehicleOrFlightNo String?
+
+  transporterId String?
+
+  transporterName String?
 
   billOfLadingNo String?
 

@@ -12,6 +12,7 @@ const amount = (value: unknown) => {
     return Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : 0;
 };
 
+
 const nullableAmount = (value: unknown) => {
     if (value == null || value === "") return null;
     const parsed = Number(value);

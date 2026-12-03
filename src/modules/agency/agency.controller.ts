@@ -9,12 +9,12 @@ export const createAgency = async (req: Request, res: Response, next: NextFuncti
 
         const {
             name, type, gstin, contactPerson, mobileNumber, email, 
-            addressLine1, addressLine2, city, state, stateCode ,pinCode, branches
+            addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo, branches
         } = req.body;
 
         const agency = await AgencyService.createAgency(actor, {
             name, type, gstin, contactPerson, mobileNumber, email,
-            addressLine1, addressLine2, city, state, stateCode ,pinCode, branches
+            addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo, branches
         });
 
         return res.status(201).json({
@@ -183,12 +183,12 @@ export const updateAgency = async (req: Request, res: Response, next: NextFuncti
 
         const {
             name, type, gstin, contactPerson, mobileNumber, email,
-            addressLine1, addressLine2, city, state, stateCode ,pinCode, branches
+            addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo, branches
         } = req.body;
 
         const agency = await AgencyService.updateAgency(actor, agencyId, {
             name, type, gstin, contactPerson, mobileNumber, email,
-            addressLine1, addressLine2, city, state, stateCode ,pinCode, branches
+            addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo, branches
         });
 
         return res.status(200).json({

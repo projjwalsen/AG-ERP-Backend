@@ -24,6 +24,44 @@ export const importedTransactionTypeFromPath = (value: unknown) => {
     return normalizeImportedTransactionType(path.split(" / ").pop() || "");
 };
 
+/**
+ * Purchase Account head for a Purchase that was already imported (e.g. from
+ * the Purchase Register), derived from its stored GST breakup instead of an
+ * Excel `Type` column. Intra-state purchases carry CGST+SGST, inter-state
+ * purchases carry IGST, and the two never mix on one invoice, so the head is
+ * unambiguous. Mixed or tax-free purchases return "" and keep the ledger
+ * they were already posted to.
+ */
+export const deriveImportedPurchaseType = (purchase: {
+    totalIGSTAmount?: unknown;
+    totalCGSTAmount?: unknown;
+    totalSGSTAmount?: unknown;
+}): string => {
+    const igst = Number(purchase?.totalIGSTAmount || 0);
+    const cgst = Number(purchase?.totalCGSTAmount || 0);
+    const sgst = Number(purchase?.totalSGSTAmount || 0);
+    if (igst > 0 && cgst + sgst === 0) return "IGST PURCHASE";
+    if (cgst + sgst > 0 && igst === 0) return "GST PURCHASE";
+    return "";
+};
+
+/**
+ * Amount of an imported invoice-transaction row. Day Book invoice rows carry
+ * the invoice amount on one side only (Purchases credit the supplier, Tax
+ * Invoices debit the customer), while receipt-style rows carry it as a
+ * credit. Exactly one side must be positive; both or neither is ambiguous
+ * and returns null so the caller can reject the row.
+ */
+export const singleSidedImportAmount = (
+    debitAmount: unknown,
+    creditAmount: unknown
+): number | null => {
+    const debit = Number(debitAmount || 0);
+    const credit = Number(creditAmount || 0);
+    if ((debit > 0) === (credit > 0)) return null;
+    return credit > 0 ? credit : debit;
+};
+
 export const normalizeImportedPartyName = (value: unknown) =>
     String(value || "")
         .replace(/\s*\(?DRS?\.?\)?\s*$/i, "")
