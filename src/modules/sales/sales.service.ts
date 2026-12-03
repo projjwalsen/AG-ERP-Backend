@@ -642,7 +642,7 @@ export class SalesService {
 
             } else {
 
-                if (agency.stateCode === branch.stateCode) {
+                if (branch.stateCode && agency.stateCode && branch.stateCode === agency.stateCode) {
 
                     cgstPercent = gstPercent / 2;
                     sgstPercent = gstPercent / 2;

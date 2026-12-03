@@ -334,7 +334,7 @@ export class PurchaseService {
 
             } else {
 
-                if (agency.stateCode === branch.stateCode) {
+                if (branch.stateCode && agency.stateCode && branch.stateCode === agency.stateCode) {
 
                     cgstAmount = money(
                         (taxableAmount * gstPercent) / 200
@@ -495,8 +495,11 @@ export class PurchaseService {
                     .toFixed(2)
             );
 
-            const sameState =
-                agency.stateCode === branch.stateCode;
+            const sameState = Boolean(
+                branch.stateCode &&
+                agency.stateCode &&
+                branch.stateCode === agency.stateCode
+            );
 
             if (sameState) {
 
@@ -1346,7 +1349,7 @@ export class PurchaseService {
 
                     let igstPercent = 0;
 
-                    if (agency.stateCode === branch.stateCode) {
+                    if (branch.stateCode && agency.stateCode && branch.stateCode === agency.stateCode) {
 
                         cgstPercent = gstPercent / 2;
 
