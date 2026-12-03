@@ -7,9 +7,11 @@ import {
 } from "@prisma/client";
 import {
     buildTransactionImportKey,
+    deriveImportedPurchaseType,
     importedPurchaseNotePosting,
     normalizeImportedPartyName,
-    normalizeImportedTransactionType
+    normalizeImportedTransactionType,
+    singleSidedImportAmount
 } from "./transaction-import.utils";
 
 test("Excel Type values normalize to one Purchase Account head", () => {
@@ -17,6 +19,41 @@ test("Excel Type values normalize to one Purchase Account head", () => {
         normalizeImportedTransactionType("  igst___purchase  "),
         "IGST PURCHASE"
     );
+});
+
+test("Purchase Account head is derived from the imported Purchase GST breakup", () => {
+    assert.equal(
+        deriveImportedPurchaseType({ totalIGSTAmount: 100, totalCGSTAmount: 0, totalSGSTAmount: 0 }),
+        "IGST PURCHASE"
+    );
+    assert.equal(
+        deriveImportedPurchaseType({ totalIGSTAmount: 0, totalCGSTAmount: 50, totalSGSTAmount: 50 }),
+        "GST PURCHASE"
+    );
+    // Prisma Decimal values coerce through Number().
+    assert.equal(
+        deriveImportedPurchaseType({ totalIGSTAmount: "0", totalCGSTAmount: "900.00", totalSGSTAmount: 900 }),
+        "GST PURCHASE"
+    );
+    // Mixed or tax-free purchases keep their existing ledger.
+    assert.equal(
+        deriveImportedPurchaseType({ totalIGSTAmount: 100, totalCGSTAmount: 50, totalSGSTAmount: 50 }),
+        ""
+    );
+    assert.equal(deriveImportedPurchaseType({}), "");
+    assert.equal(deriveImportedPurchaseType({ totalIGSTAmount: 0, totalCGSTAmount: 0, totalSGSTAmount: 0 }), "");
+});
+
+test("invoice transaction amount accepts one positive Debit or Credit side", () => {
+    // Day Book Tax Invoice: customer is debited with the invoice amount.
+    assert.equal(singleSidedImportAmount(672600, 0), 672600);
+    // Receipt-style row: amount arrives as a credit.
+    assert.equal(singleSidedImportAmount(0, 672600), 672600);
+    assert.equal(singleSidedImportAmount("672600", ""), 672600);
+    // Both sides or neither side is ambiguous.
+    assert.equal(singleSidedImportAmount(100, 100), null);
+    assert.equal(singleSidedImportAmount(0, 0), null);
+    assert.equal(singleSidedImportAmount(undefined, undefined), null);
 });
 
 test("vendor suffixes do not break Purchase invoice matching", () => {
