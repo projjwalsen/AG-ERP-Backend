@@ -1,7 +1,7 @@
 import { AgencyType, LedgerType } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
-import { getGSTStateCode, isValidIndianPincode } from "../../core/utils/loc.utils";
+import { getGSTStateCode, isValidIndianMobileNumber, isValidIndianPincode } from "../../core/utils/loc.utils";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 
 export type AgencyBranchInput = {
@@ -130,6 +130,10 @@ export class AgencyService {
         const panNo = payload.panNo?.trim().toUpperCase() || null;
         if (panNo && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)) {
             throw new ApiError("Invalid PAN format", 400);
+        }
+
+        if (!isValidIndianMobileNumber(payload.mobileNumber)) {
+            throw new ApiError("Invalid mobile number format", 400);
         }
 
         const agency = await prisma.$transaction(async (tx) => {
