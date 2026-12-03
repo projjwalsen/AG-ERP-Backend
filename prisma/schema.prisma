@@ -59,6 +59,7 @@ model User {
   createdById  String?
   createdBy    User?   @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdUsers User[]  @relation("UserCreatedBy")
+  accessLogs   AccessLog[]
 
   lastLoginAt DateTime?
 
@@ -105,7 +106,7 @@ model Branch {
   debitCreditNotes     DebitCreditNote[]
   productManufactures  ProductManufacture[]
   purchaseOrders       PurchaseOrder[]
-
+  accessLogs           AccessLog[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -133,6 +134,7 @@ model BankAccount {
 
   agencies     Agency[]
   transactions Transaction[]
+  sales        Sale[]
 
   @@index([branchId])
   @@index([accountNumber])
@@ -672,6 +674,8 @@ model PurchaseTransport {
 
   lrNo String?
 
+  lrDate DateTime?
+
   dispatchThrough String?
 
   destination String?
@@ -790,6 +794,9 @@ model Sale {
 
   approvedAt DateTime?
 
+  bankAccountId String?
+  bankAccount   BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
   items SalesItem[]
 
   // Product Ledger Entries (for product movement history)
@@ -807,6 +814,7 @@ model Sale {
   @@index([agencyId])
   @@index([branchId])
   @@index([status])
+  @@index([bankAccountId])
 }
 
 model SaleTransport {
@@ -833,6 +841,10 @@ model SaleTransport {
   destination String?
 
   vehicleOrFlightNo String?
+
+  transporterId String?
+
+  transporterName String?
 
   billOfLadingNo String?
 
@@ -1704,6 +1716,56 @@ model PurchaseOrderItem {
   @@index([productId])
 
   @@unique([purchaseOrderId, productId])
+}
+
+enum AccessLogOperation {
+  CREATE
+  UPDATE
+  DELETE
+  APPROVE
+  REJECT
+  IMPORT
+  EXPORT
+  LOGIN
+  LOGOUT
+}
+enum AccessLogStatus {
+  SUCCESS
+  FAILED
+}
+
+model AccessLog {
+  id String @id @default(uuid())
+
+  operation AccessLogOperation
+  module    String
+  status    AccessLogStatus @default(SUCCESS)
+
+  entityType  String?
+  entityId    String?
+  description String?
+  metadata    Json?
+
+  performedById    String?
+  performedBy      User?   @relation(fields: [performedById], references: [id], onDelete: SetNull)
+  performedByName  String?
+  performedByEmail String?
+
+  branchId String?
+  branch   Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  ipAddress String?
+  userAgent String?
+  httpMethod String?
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([performedById, createdAt])
+  @@index([module, operation, createdAt])
+  @@index([entityType, entityId])
+  @@index([branchId, createdAt])
+  @@index([ipAddress])
 }
 
 // DB SYNCING TABLES

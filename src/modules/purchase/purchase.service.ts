@@ -44,6 +44,8 @@ type PurchaseTransportPayload = {
 
     lrNo?: string;
 
+    lrDate?: Date | string;
+
     dispatchThrough?: string;
 
     destination?: string;
@@ -1524,6 +1526,11 @@ export class PurchaseService {
                         lrNo:
                             payload.transport.lrNo,
 
+                        lrDate:
+                            payload.transport.lrDate
+                                ? new Date(payload.transport.lrDate)
+                                : undefined,
+
                         dispatchThrough:
                             payload.transport.dispatchThrough,
 
@@ -1578,6 +1585,11 @@ export class PurchaseService {
 
                         lrNo:
                             payload.transport.lrNo,
+
+                        lrDate:
+                            payload.transport.lrDate
+                                ? new Date(payload.transport.lrDate)
+                                : undefined,
 
                         dispatchThrough:
                             payload.transport.dispatchThrough,
