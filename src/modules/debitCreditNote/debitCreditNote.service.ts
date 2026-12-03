@@ -707,7 +707,9 @@ export class DebitCreditNoteService {
 
                             select: {
                                 id: true,
-                                name: true
+                                name: true,
+                                gstin: true,
+                                stateCode: true
                             }
 
                         },
@@ -717,7 +719,9 @@ export class DebitCreditNoteService {
                             select: {
                                 id: true,
                                 name: true,
-                                code: true
+                                code: true,
+                                gstin: true,
+                                stateCode: true
                             }
 
                         }
@@ -849,7 +853,9 @@ export class DebitCreditNoteService {
 
                         select: {
                             id: true,
-                            name: true
+                            name: true,
+                            gstin: true,
+                            stateCode: true
                         }
 
                     },
@@ -859,7 +865,9 @@ export class DebitCreditNoteService {
                         select: {
                             id: true,
                             name: true,
-                            code: true
+                            code: true,
+                            gstin: true,
+                            stateCode: true
                         }
 
                     }
