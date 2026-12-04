@@ -91,6 +91,12 @@ router.put("/category/:categoryId", checkPermission("JOURNAL:WRITE"), JournalCon
  *         name: isActive
  *         schema:
  *           type: boolean
+ *       - in: query
+ *         name: journalHeadId
+ *         schema:
+ *           type: string
+ *           format: uuid
+ *         description: When set, only categories linked to this journal head are returned
  *     responses:
  *       200:
  *         description: Journal categories retrieved successfully
