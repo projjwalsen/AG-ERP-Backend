@@ -28,7 +28,8 @@ export interface UpdateJournalHeadDto {
 
     name?: string;
 
-    type?: "INWARD" | "OUTWARD" | "BOTH";
+    // null clears a previously set direction; omit to leave unchanged
+    type?: "INWARD" | "OUTWARD" | "BOTH" | null;
 
     headType?: "PARENT" | "SUBHEAD";
 
@@ -625,9 +626,7 @@ export class JournalService {
                 where: { id: dto.journalHeadId }
             });
             if (!journalHead) throw new ApiError("Journal head not found.", 404);
-            if (journalHead.headType !== "SUBHEAD") {
-                throw new ApiError("A category can only be linked to a SUBHEAD.", 400);
-            }
+            // Categories may link to either a PARENT (main head) or a SUBHEAD.
         }
 
         return prisma.journalCategory.create({
@@ -666,9 +665,7 @@ export class JournalService {
                 where: { id: dto.journalHeadId }
             });
             if (!journalHead) throw new ApiError("Journal head not found.", 404);
-            if (journalHead.headType !== "SUBHEAD") {
-                throw new ApiError("A category can only be linked to a SUBHEAD.", 400);
-            }
+            // Categories may link to either a PARENT (main head) or a SUBHEAD.
         }
 
         return prisma.journalCategory.update({
