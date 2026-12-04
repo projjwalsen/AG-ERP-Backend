@@ -10,6 +10,35 @@ import { ProductLedgerService } from "../accounting/productLedger/productLedger.
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { buildSaleNarration } from "../../core/utils/narration";
 
+/**
+ * GST split rule: the branch state code is taken from the first two digits
+ * of the branch GSTIN (e.g. "27..." = Maharashtra) — never assumed. The
+ * stored stateCode is only a fallback when the branch has no usable GSTIN.
+ * If it matches the agency state code, GST splits into CGST + SGST;
+ * otherwise the whole GST is IGST.
+ */
+function getBranchStateCode(branch: {
+    gstin?: string | null;
+    stateCode?: string | null;
+}): string | undefined {
+    const fromGstin = branch.gstin?.trim().slice(0, 2);
+    if (fromGstin && /^\d{2}$/.test(fromGstin)) {
+        return fromGstin;
+    }
+    return branch.stateCode?.trim() || undefined;
+}
+
+function hasSameGstState(
+    branch: { gstin?: string | null; stateCode?: string | null },
+    agency: { stateCode?: string | null }
+): boolean {
+    const branchStateCode = getBranchStateCode(branch);
+    const agencyStateCode = agency.stateCode?.trim();
+    return Boolean(
+        branchStateCode && agencyStateCode && branchStateCode === agencyStateCode
+    );
+}
+
 type SalesItemPayload = {
     productId: string;
     batchId: string;
@@ -642,7 +671,7 @@ export class SalesService {
 
             } else {
 
-                if (branch.stateCode && agency.stateCode && branch.stateCode === agency.stateCode) {
+                if (hasSameGstState(branch, agency)) {
 
                     cgstPercent = gstPercent / 2;
                     sgstPercent = gstPercent / 2;
@@ -1847,10 +1876,7 @@ export class SalesService {
                     const gstPercent =
                         Number(batch.product.applicableGST) || 0;
 
-                    const isSameState =
-                        branch.stateCode &&
-                        agency.stateCode &&
-                        branch.stateCode === agency.stateCode;
+                    const isSameState = hasSameGstState(branch, agency);
 
                     let cgstPercent = 0;
                     let sgstPercent = 0;
