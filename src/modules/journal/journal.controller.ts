@@ -72,7 +72,8 @@ export const listJournalCategories = async (
             search: req.query.search as string,
             isActive: req.query.isActive !== undefined
                 ? req.query.isActive === "true"
-                : undefined
+                : undefined,
+            journalHeadId: req.query.journalHeadId as string | undefined
         });
         return res.status(200).json({ success: true, data: { categories } });
     } catch (error) {

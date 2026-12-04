@@ -701,13 +701,17 @@ export class JournalService {
     static async listJournalCategories(params?: {
         search?: string;
         isActive?: boolean;
+        journalHeadId?: string;
     }) {
         return prisma.journalCategory.findMany({
             where: {
                 ...(params?.search && {
                     name: { contains: params.search, mode: "insensitive" }
                 }),
-                ...(params?.isActive !== undefined ? { isActive: params.isActive } : {})
+                ...(params?.isActive !== undefined ? { isActive: params.isActive } : {}),
+                ...(params?.journalHeadId
+                    ? { journalHeadId: params.journalHeadId }
+                    : {})
             },
             include: { journalHead: { include: { parent: true } } },
             orderBy: { name: "asc" }
