@@ -1007,6 +1007,9 @@ export class PurchaseOrderService {
                 code:
                     po.branch.code,
 
+                gstin:
+                    po.branch.gstin,
+
                 stateCode:
                     po.branch.stateCode
             },
