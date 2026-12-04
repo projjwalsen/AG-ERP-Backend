@@ -2,7 +2,7 @@ export interface CreateJournalHeadDto {
 
     name: string;
 
-    type?: "INWARD" | "OUTWARD" | "BOTH";
+    type: "INWARD" | "OUTWARD" | "BOTH";
 
     headType?: "PARENT" | "SUBHEAD";
 
@@ -28,8 +28,7 @@ export interface UpdateJournalHeadDto {
 
     name?: string;
 
-    // null clears a previously set direction; omit to leave unchanged
-    type?: "INWARD" | "OUTWARD" | "BOTH" | null;
+    type?: "INWARD" | "OUTWARD" | "BOTH";
 
     headType?: "PARENT" | "SUBHEAD";
 
@@ -215,6 +214,14 @@ export class JournalService {
 
         const headType = dto.headType ?? "PARENT";
         const parentId = dto.parentId ?? null;
+        const type = dto.type;
+
+        if (!type || !["INWARD", "OUTWARD", "BOTH"].includes(type)) {
+            throw new ApiError(
+                "Journal head type is required (INWARD, OUTWARD, or BOTH).",
+                400
+            );
+        }
 
         if (headType === "SUBHEAD" && !parentId) {
             throw new ApiError("parentId is required for a SUBHEAD.", 400);
@@ -284,7 +291,7 @@ export class JournalService {
 
                 groupCode:
                     dto.groupCode ??
-                    (dto.type === "INWARD" || dto.type === "BOTH"
+                    (type === "INWARD" || type === "BOTH"
                         ? "INDIRECT_INCOME"
                         : "INDIRECT_EXPENSE")
 
@@ -298,7 +305,7 @@ export class JournalService {
 
                 headType,
                 parentId,
-                type: dto.type ?? null,
+                type,
 
                 ledgerId: ledger.id
 
@@ -392,6 +399,16 @@ export class JournalService {
 
         if (nextParentId === id) {
             throw new ApiError("A journal head cannot be its own parent.", 400);
+        }
+
+        if (
+            dto.type !== undefined &&
+            !["INWARD", "OUTWARD", "BOTH"].includes(dto.type)
+        ) {
+            throw new ApiError(
+                "Journal head type must be INWARD, OUTWARD, or BOTH.",
+                400
+            );
         }
 
         if (nextParentId) {
@@ -807,7 +824,19 @@ export class JournalService {
 
         if (!direction) {
             throw new ApiError(
-                "direction is required when using a new journal head.",
+                "direction is required (INWARD or OUTWARD).",
+                400
+            );
+        }
+
+        // INWARD vouchers may use INWARD or BOTH heads; OUTWARD may use OUTWARD or BOTH.
+        if (
+            !journalHead.type ||
+            (journalHead.type !== JournalHeadType.BOTH &&
+                journalHead.type !== direction)
+        ) {
+            throw new ApiError(
+                `Selected journal head type (${journalHead.type ?? "unset"}) is not valid for ${direction} vouchers. Use a ${direction} or BOTH head.`,
                 400
             );
         }
@@ -1066,11 +1095,21 @@ export class JournalService {
 
         if (!direction) {
             throw new ApiError(
-                "direction is required when using a new journal head.",
+                "direction is required (INWARD or OUTWARD).",
                 400
             );
         }
 
+        if (
+            !journalHead.type ||
+            (journalHead.type !== JournalHeadType.BOTH &&
+                journalHead.type !== direction)
+        ) {
+            throw new ApiError(
+                `Selected journal head type (${journalHead.type ?? "unset"}) is not valid for ${direction} vouchers. Use a ${direction} or BOTH head.`,
+                400
+            );
+        }
 
         if (
             dto.amount !== undefined &&
