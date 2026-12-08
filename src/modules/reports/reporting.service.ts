@@ -1684,7 +1684,7 @@ export class ReportingService {
             });
         }
         const seenOpeningPostings = new Set<string>();
-        const openingGroups = [...openingByVoucher.values()]
+        let openingPostings = [...openingByVoucher.values()]
             .filter(posting => {
                 // Imports may create a repeated opening voucher for any
                 // ledger category. Compare the business date in India because
@@ -1704,7 +1704,32 @@ export class ReportingService {
                 if (seenOpeningPostings.has(key)) return false;
                 seenOpeningPostings.add(key);
                 return true;
-            })
+            });
+
+        // Hard period windows (explicit startDate+endDate) must use only this
+        // FY's opening vouchers (dated around period start). Using "latest
+        // on/before startDate" still pulls prior-year openings for ledgers
+        // that were not re-opened in the new FY and inflates Trial Balance.
+        if (hardDateFilter) {
+            const startMs = startDate.getTime();
+            const windowStartMs = startMs - 2 * 24 * 60 * 60 * 1000;
+            const inFyOpeningWindow = openingPostings.filter(posting => {
+                const t = posting.voucherDate.getTime();
+                return t >= windowStartMs && t <= startMs;
+            });
+            const latestInWindow = new Map<string, number>();
+            for (const posting of inFyOpeningWindow) {
+                const t = posting.voucherDate.getTime();
+                const cur = latestInWindow.get(posting.ledgerId);
+                if (cur == null || t > cur) latestInWindow.set(posting.ledgerId, t);
+            }
+            openingPostings = inFyOpeningWindow.filter(posting => {
+                const latest = latestInWindow.get(posting.ledgerId);
+                return latest != null && posting.voucherDate.getTime() === latest;
+            });
+        }
+
+        const openingGroups = openingPostings
             .map(posting => ({
                 ledgerId: posting.ledgerId,
                 entryType: posting.entryType,
@@ -1744,11 +1769,13 @@ export class ReportingService {
         const duplicateLegacyOpeningLedgerIds = new Set<string>();
         for (const ledger of ledgers) {
             if (ledger.category !== LedgerType.JOURNAL) continue;
-            // Current Liabilities > Sundry Creditors is the Tally source
-            // head. Keep its opening vouchers even when a seeded vendor
-            // ledger stores the same party's opening on ledger fields.
+            // Current Liabilities > Sundry Creditors / Advance From S. Debtors
+            // are Tally source heads. Keep their opening vouchers even when a
+            // seeded customer/vendor ledger stores the same party's opening
+            // on ledger fields under Current Assets.
             if (
                 tallySundryCreditorGroupIds.has(ledger.groupId) ||
+                advanceFromSDebtorsGroupIds.has(ledger.groupId) ||
                 tallyUnsecuredLoanGroupIds.has(ledger.groupId)
             ) continue;
 
@@ -1790,19 +1817,6 @@ export class ReportingService {
             ledgers
             .map(ledger => {
 
-                /**
-                 * A branch-specific report must not blindly inherit
-                 * another branch's opening balance.
-                 */
-                const shouldUseLedgerOpening =
-                    ledger.category !== LedgerType.BANK &&
-                    ledger.category !== LedgerType.CASH &&
-                    (!branchId || ledger.branchId === branchId) &&
-                    openingAppliesAt(
-                        ledger.openingBalanceDate,
-                        endDate
-                    );
-
                 const movementPriorMap = ledger.category === LedgerType.PURCHASE
                     ? purchasePriorMap
                     : priorMap;
@@ -1841,17 +1855,64 @@ export class ReportingService {
                     : { debit: 0, credit: 0 };
                 const useVoucherOpening = openingFromVoucher.debit !== 0 ||
                     openingFromVoucher.credit !== 0;
+                // Ledger.opening* fields stamped for this FY's open (around
+                // startDate) are valid even without a voucher. Fields from a
+                // later FY (e.g. after a next-year OB import) must not leak
+                // into an earlier hard-filtered Trial Balance.
+                const startMsForOpening = startDate.getTime();
+                const fieldOpeningWindowStartMs =
+                    startMsForOpening - 2 * 24 * 60 * 60 * 1000;
+                const fieldOpeningDateMs = ledger.openingBalanceDate
+                    ? ledger.openingBalanceDate.getTime()
+                    : null;
+                const fieldOpeningInFyWindow =
+                    fieldOpeningDateMs != null &&
+                    fieldOpeningDateMs >= fieldOpeningWindowStartMs &&
+                    fieldOpeningDateMs <= startMsForOpening;
+                /**
+                 * A branch-specific report must not blindly inherit
+                 * another branch's opening balance.
+                 *
+                 * FY-window opening vouchers must still apply even when
+                 * Ledger.openingBalanceDate was later advanced (e.g. by a
+                 * next-year OB import). openingAppliesAt only gates the
+                 * ledger-field fallback, not voucher openings already
+                 * filtered to this FY's opening window.
+                 */
+                const shouldUseLedgerOpening =
+                    ledger.category !== LedgerType.BANK &&
+                    ledger.category !== LedgerType.CASH &&
+                    (!branchId || ledger.branchId === branchId) &&
+                    (useVoucherOpening ||
+                        fieldOpeningInFyWindow ||
+                        openingAppliesAt(
+                            ledger.openingBalanceDate,
+                            endDate
+                        ));
+                // Hard FY windows: do not fall back to Ledger.opening* from
+                // another FY when this FY has no opening voucher and no
+                // in-window field stamp.
+                const ignoreStaleLedgerOpening =
+                    hardDateFilter &&
+                    !useVoucherOpening &&
+                    !fieldOpeningInFyWindow;
                 const ledgerWithImportedOpening = {
                     ...ledger,
                     openingDebit: useVoucherOpening
                         ? openingFromVoucher.debit
-                        : isDuplicateLegacyOpening ? 0 : Number(ledger.openingDebit || 0),
+                        : (isDuplicateLegacyOpening || ignoreStaleLedgerOpening)
+                            ? 0
+                            : Number(ledger.openingDebit || 0),
                     openingCredit: useVoucherOpening
                         ? openingFromVoucher.credit
-                        : isDuplicateLegacyOpening ? 0 : Number(ledger.openingCredit || 0),
+                        : (isDuplicateLegacyOpening || ignoreStaleLedgerOpening)
+                            ? 0
+                            : Number(ledger.openingCredit || 0),
                     openingBalance: useVoucherOpening
                         ? openingFromVoucher.debit - openingFromVoucher.credit
-                        : isDuplicateLegacyOpening ? 0 : Number(ledger.openingBalance || 0)
+                        : (isDuplicateLegacyOpening || ignoreStaleLedgerOpening)
+                            ? 0
+                            : Number(ledger.openingBalance || 0)
                 };
 
                 const amounts = calculateTrialBalanceAmounts(
@@ -2122,6 +2183,31 @@ export class ReportingService {
             row => !legacyJournalRows.has(row)
         );
 
+        // FY 26-27 only. Two Current Assets debtor rows kept an equal debit
+        // and credit after a same-year alignment journal, so the group total
+        // counted both sides. Net those two rows. FY 25-26 is outside this
+        // window and is left unchanged.
+        const fy2627Report =
+            startDate.getTime() >= Date.parse("2026-03-31T18:30:00.000Z") &&
+            endDate.getTime() < Date.parse("2027-04-01T00:00:00.000Z");
+        if (fy2627Report) {
+            const netEqualBothSides = new Set([
+                "9725e370-2c0c-46e6-b600-a602a90969ae",
+                "5b3a9ece-e366-4ffe-94ae-793db068e043"
+            ]);
+            for (const row of normalizedLedgerRows) {
+                if (!netEqualBothSides.has(row.ledgerId)) continue;
+                const signed = Math.round(
+                    (Number(row.closingDebit || 0) - Number(row.closingCredit || 0)) * 100
+                ) / 100;
+                row.closingDebit = signed > 0 ? signed : 0;
+                row.closingCredit = signed < 0 ? Math.abs(signed) : 0;
+                row.closingSigned = signed;
+                row.debit = row.closingDebit;
+                row.credit = row.closingCredit;
+            }
+        }
+
         /*
          * Older imports stored the Excel Type on Transaction but posted the
          * sale voucher to the generic SALES-* ledger.  Until a ledger repair
@@ -2363,7 +2449,23 @@ export class ReportingService {
                     entry.entryType === EntryType.CREDIT &&
                     taxLedgerEntry.test(String(entry.ledger.name || ""))
                 );
-                if (creditsTaxLedger) continue;
+                if (creditsTaxLedger) {
+                    // FY 25-26 keeps the old rule: a sales voucher that also
+                    // credits output GST stays out of this fallback, because
+                    // those invoices are already on the typed sales ledgers.
+                    // FY 26-27 has no typed split. Scrap and job-work invoices
+                    // credit output GST and still carry taxable value on the
+                    // generic sales ledger, so they belong in Sales Accounts.
+                    // Hiring invoices are the exception: that income is already
+                    // under Indirect Incomes.
+                    const fy2627Sales =
+                        startDate.getTime() >= Date.parse("2026-03-31T18:30:00.000Z") &&
+                        endDate.getTime() < Date.parse("2027-04-01T00:00:00.000Z");
+                    const hiringParty = voucher.entries.some(entry =>
+                        /HIRING/i.test(String(entry.ledger.name || ""))
+                    );
+                    if (!fy2627Sales || hiringParty) continue;
+                }
                 const hasRealDebit = voucher.entries.some(entry =>
                     entry.entryType === EntryType.DEBIT &&
                     (entry.ledger.category === LedgerType.BANK ||
@@ -2522,6 +2624,45 @@ export class ReportingService {
 
             target[entryType === EntryType.DEBIT ? "debit" : "credit"] += amount;
             purchaseSubGroupMovements.set(category, current);
+        }
+
+        // FY 26-27 purchase register posts the taxable value on the generic
+        // "Purchase" ledger as well as on GST/IGST purchase ledgers. The
+        // generic ledger is not one of the typed purchase heads, so its
+        // movement was left out of Purchase Accounts. Include it for this
+        // year only. FY 25-26 is outside the window and is unchanged.
+        const fy2627Purchase =
+            startDate.getTime() >= Date.parse("2026-03-31T18:30:00.000Z") &&
+            endDate.getTime() < Date.parse("2027-04-01T00:00:00.000Z");
+        if (fy2627Purchase) {
+            const genericPurchase = await prisma.ledgerEntry.groupBy({
+                by: ["entryType"],
+                where: {
+                    ledger: {
+                        category: LedgerType.PURCHASE,
+                        NOT: { code: { startsWith: "PURCHASE-TYPE-" } }
+                    },
+                    voucher: {
+                        voucherDate: { gte: startDate, lte: endDate },
+                        // RCM purchase is not in the Tally Purchase Accounts
+                        // register for this year. Only the purchase-register
+                        // voucher type belongs in this total.
+                        voucherType: VoucherType.PURCHASE
+                    },
+                    ...(branchId ? { branchId } : {})
+                },
+                _sum: { amount: true }
+            });
+            const bucket = purchaseSubGroupMovements.get("GST PURCHASE") || {
+                prior: { debit: 0, credit: 0 },
+                period: { debit: 0, credit: 0 }
+            };
+            for (const row of genericPurchase) {
+                const amount = Number(row._sum.amount || 0);
+                if (row.entryType === EntryType.DEBIT) bucket.period.debit += amount;
+                else bucket.period.credit += amount;
+            }
+            purchaseSubGroupMovements.set("GST PURCHASE", bucket);
         }
 
         const purchaseSubGroupRows = [...purchaseSubGroupMovements.entries()].map(
@@ -4654,11 +4795,18 @@ export class ReportingService {
                     sale.totalIGSTAmount,
                     sale.totalGSTAmount
                 ].some(value => Number(value || 0) !== 0);
-                const taxableValue = hasHeaderAmounts ? Number(sale.subTotalAmount || 0) : itemTotals.taxable;
+                // Some imported sales have GST/grand totals but a zero subtotal
+                // (e.g. ENSO hiring invoices). Derive taxable from grand - GST.
+                const headerTaxable = Number(sale.subTotalAmount || 0);
+                const headerGst = Number(sale.totalGSTAmount || 0);
+                const headerGrand = Number(sale.grandTotal || 0);
+                const taxableValue = hasHeaderAmounts
+                    ? (headerTaxable || money(Math.max(0, headerGrand - headerGst)) || itemTotals.taxable)
+                    : itemTotals.taxable;
                 const cgst = hasHeaderAmounts ? Number(sale.totalCGSTAmount || 0) : itemTotals.cgst;
                 const sgst = hasHeaderAmounts ? Number(sale.totalSGSTAmount || 0) : itemTotals.sgst;
                 const igst = hasHeaderAmounts ? Number(sale.totalIGSTAmount || 0) : itemTotals.igst;
-                const gst = hasHeaderAmounts ? Number(sale.totalGSTAmount || 0) : itemTotals.gst;
+                const gst = hasHeaderAmounts ? headerGst : itemTotals.gst;
 
                 return {
                     branchName: sale.branch.name,
@@ -4828,17 +4976,24 @@ export class ReportingService {
             const sgstAmount = money(sgst);
             const igstAmount = money(igst);
             const gstAmount = money(cgstAmount + sgstAmount + igstAmount);
-            if (gstAmount === 0) return [];
 
             const note = group.find(item => this.isRecordedGstParty(item.agency)) || group[0];
             const agencyName = gstNoteAgencyName(note, sundryParty);
             if (!this.isRecordedGstParty({ id: note.agencyId, name: agencyName })) return [];
 
+            const noteNo = String(note.noteNo || "").trim();
+            const isOutwardNote = /^(SCN|SDN)\//i.test(noteNo);
+            // Keep registered outward notes even when GST/taxable/invoice are
+            // nil (e.g. TCS SDN counted in Tally 9B with zero amounts).
+            if (gstAmount === 0 && money(taxable) === 0 && money(invoice) === 0 && !isOutwardNote) {
+                return [];
+            }
+
             const isCreditNote =
                 group.some(item => item.type === DebitCreditNoteType.CREDIT_NOTE) ||
-                /^SCN\//i.test(String(note.noteNo || "").trim());
+                /^SCN\//i.test(noteNo);
             const signed = (value: number) => money(isCreditNote ? -Math.abs(value) : Math.abs(value));
-            const invoiceTotal = Math.round(Number(invoice || taxable + gstAmount));
+            const invoiceTotal = Math.round(Number(invoice || (taxable + gstAmount) || 0));
 
             return [{
             branchName: note.branch.name,

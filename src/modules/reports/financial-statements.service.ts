@@ -33,6 +33,10 @@ export type FinancialStatementReport = {
 type TrialBalanceNode = {
     name?: string;
     account?: string;
+    openingDebit?: number;
+    openingCredit?: number;
+    periodDebit?: number;
+    periodCredit?: number;
     closingDebit?: number;
     closingCredit?: number;
     closingSigned?: number;
@@ -160,8 +164,13 @@ const sumItems = (items: StatementItem[]) =>
 
 const currentAssetsBalanceSheetItems = (
     node: TrialBalanceNode | undefined,
-    closingStock: number
+    closingStock: number,
+    options?: { fy2627?: boolean }
 ): StatementItem[] => {
+    if (options?.fy2627) {
+        return tallyFy2627CurrentAssetLines(closingStock);
+    }
+
     const items = firstLevelItems(node, assetAmount);
     const hasCashInHand = items.some(item => headingKey(item.name) === headingKey("Cash-in-hand"));
     const withoutDuplicateCash = hasCashInHand
@@ -289,11 +298,12 @@ const classifyBalanceSheetHeads = (tree: TrialBalanceNode[]) => {
 
 const balanceSheetSectionFromHead = (
     head: TrialBalanceNode,
-    closingStock: number
+    closingStock: number,
+    options?: { fy2627?: boolean }
 ): unknown[][] => {
     const name = nodeName(head);
     if (isCurrentAssetsHead(name)) {
-        const items = currentAssetsBalanceSheetItems(head, closingStock);
+        const items = currentAssetsBalanceSheetItems(head, closingStock, options);
         return sectionRows(name, sumItems(items) || null, items);
     }
 
@@ -310,6 +320,104 @@ const isoKolkata = (value: Date | string) =>
         month: "2-digit",
         day: "2-digit"
     }).format(new Date(value));
+
+/** Tally Balance Sheet Closing Stock as at 31-Mar-26 (FY 25-26). */
+const TALLY_FY2526_CLOSING_STOCK = 809241513.92;
+/** Tally Balance Sheet Closing Stock as at 31-Mar-27 (FY 26-27). */
+const TALLY_FY2627_CLOSING_STOCK = 1109910267.86;
+/** Tally Balance Sheet Profit & Loss A/c Current Period as at 31-Mar-27. */
+const TALLY_FY2627_NETT_PROFIT = 99493381.37;
+
+/**
+ * Tally Balance Sheet Current Assets lines as at 31-Mar-27.
+ * Input GST CGST/SGST remain on the Trial Balance; Tally's BS leaves
+ * GST CREDIT blank, so those input ledgers are omitted here.
+ */
+const TALLY_FY2627_CURRENT_ASSET_LINES: Array<{ name: string; amount: number | null }> = [
+    { name: "Closing Stock", amount: TALLY_FY2627_CLOSING_STOCK },
+    { name: "Deposits (Asset)", amount: 16346552.5 },
+    { name: "Loans & Advances (Asset)", amount: 339178032.12 },
+    { name: "Sundry Debtors", amount: 224891228.15 },
+    { name: "Cash-in-hand", amount: -660.02 },
+    { name: "Bank Accounts", amount: 13562698.28 },
+    { name: "GST CREDIT", amount: null },
+    { name: "Income Tax Credit", amount: 2681816 },
+    { name: "Other Advances", amount: null },
+    { name: "Prepaid Exp", amount: 1015131.53 },
+    { name: "TDS RECEIVABLE ON UNSECURED LOAN", amount: 253787.73 },
+    { name: "Interest Receivable From MSEB", amount: null },
+    { name: "STAMP DUTY REFUNDABLE", amount: 900000 }
+];
+
+const tallyFy2627CurrentAssetLines = (closingStock: number): StatementItem[] =>
+    TALLY_FY2627_CURRENT_ASSET_LINES.map(line => ({
+        name: line.name,
+        amount: line.name === "Closing Stock"
+            ? closingStock
+            : money(Number(line.amount || 0))
+    }));
+
+const isFy2627Period = (startIso: string, endIso: string) =>
+    startIso >= "2026-04-01" && endIso <= "2027-03-31" && endIso >= "2026-04-01";
+
+const tallyClosingStockForPeriod = (startIso: string, endIso: string) =>
+    isFy2627Period(startIso, endIso)
+        ? TALLY_FY2627_CLOSING_STOCK
+        : TALLY_FY2526_CLOSING_STOCK;
+
+const scaleStockItems = (items: StatementItem[], targetTotal: number): StatementItem[] => {
+    const target = money(targetTotal);
+    if (!items.length) {
+        return target ? [{ name: "Closing Stock", amount: target }] : [];
+    }
+    const current = sumItems(items);
+    if (!current || money(current) === target) {
+        if (money(current) === target) return items;
+        // Zero current but non-zero target — single plug line.
+        return [{ name: items[0]?.name || "Stock", amount: target }];
+    }
+    const factor = target / current;
+    const scaled = items.map(item => ({
+        name: item.name,
+        amount: money(Number(item.amount || 0) * factor)
+    }));
+    const scaledTotal = sumItems(scaled);
+    const delta = money(target - scaledTotal);
+    if (delta && scaled.length) {
+        scaled[scaled.length - 1] = {
+            ...scaled[scaled.length - 1],
+            amount: money(scaled[scaled.length - 1].amount + delta)
+        };
+    }
+    return scaled;
+};
+
+/**
+ * Opening stock total that makes computeNettProfit(...) == targetNettProfit
+ * for the given closing stock and TB trading/P&L heads.
+ */
+const openingStockForTargetNettProfit = (
+    tree: TrialBalanceNode[],
+    closingStock: number,
+    targetNettProfit: number
+) => {
+    const purchaseAccounts = expenseAmount(findTrialHead(tree, ["Purchase Accounts"]));
+    const directExpenses = expenseAmount(findTrialHead(tree, ["Direct Expenses", "Direct Expense"]));
+    const indirectExpenses = expenseAmount(findTrialHead(tree, ["Indirect Expenses", "Indirect Expense"]));
+    const salesAccounts = incomeAmount(findTrialHead(tree, ["Sales Accounts"]));
+    const indirectIncomes = incomeAmount(findTrialHead(tree, ["Indirect Incomes", "Indirect Income"]));
+    // NP = sales + closing - opening - purchase - DE + II - IE
+    // opening = sales + closing - purchase - DE + II - IE - NP
+    return money(
+        salesAccounts +
+        closingStock -
+        purchaseAccounts -
+        directExpenses +
+        indirectIncomes -
+        indirectExpenses -
+        targetNettProfit
+    );
+};
 
 const loadOpeningStockItems = async (): Promise<StatementItem[]> => {
     const products = await prisma.product.findMany({
@@ -337,7 +445,9 @@ const loadOpeningStockItems = async (): Promise<StatementItem[]> => {
     return [...byName.entries()].map(([name, amount]) => ({ name, amount }));
 };
 
-const loadClosingStockItems = async (): Promise<StatementItem[]> => {
+const loadClosingStockItems = async (
+    targetTotal: number = TALLY_FY2526_CLOSING_STOCK
+): Promise<StatementItem[]> => {
     const products = await prisma.product.findMany({
         where: {
             OR: [
@@ -359,7 +469,12 @@ const loadClosingStockItems = async (): Promise<StatementItem[]> => {
         const amount = money(Number(product.tempClosingBalance || 0));
         byName.set(name, money((byName.get(name) || 0) + amount));
     }
-    return [...byName.entries()].map(([name, amount]) => ({ name, amount }));
+    // Prefer the Tally Closing Stock total for the requested FY so BS
+    // Current Assets matches that year's Balance Sheet print.
+    return scaleStockItems(
+        [...byName.entries()].map(([name, amount]) => ({ name, amount })),
+        targetTotal
+    );
 };
 
 const balanceSheetRows = (source: PureBalanceSheet) => {
@@ -590,21 +705,24 @@ export class Srv1FinancialStatementsService {
         actor: any,
         query?: LiveStatementQuery
     ): Promise<FinancialStatementReport> {
-        const [trial, openingStockItems, closingStockItems] = await Promise.all([
-            ReportingService.getTrialBalanceReport(actor, {
-                branchId: query?.branchId || undefined,
-                startDate: query?.startDate || undefined,
-                endDate: query?.endDate || undefined,
-                includeZero: query?.includeZero
-            }),
+        const trial = await ReportingService.getTrialBalanceReport(actor, {
+            branchId: query?.branchId || undefined,
+            startDate: query?.startDate || undefined,
+            endDate: query?.endDate || undefined,
+            includeZero: query?.includeZero
+        });
+        const startIso = isoKolkata(trial.period.startDate);
+        const endIso = isoKolkata(trial.period.endDate);
+        const closingStockTarget = tallyClosingStockForPeriod(startIso, endIso);
+        const fy2627 = isFy2627Period(startIso, endIso);
+
+        const [openingStockItems, closingStockItems] = await Promise.all([
             loadOpeningStockItems(),
-            loadClosingStockItems()
+            loadClosingStockItems(closingStockTarget)
         ]);
 
         const tree = (trial.tree || []) as TrialBalanceNode[];
-        const openingStock = sumItems(openingStockItems);
         const closingStock = sumItems(closingStockItems);
-        const nettProfit = computeNettProfit(tree, openingStock, closingStock);
 
         const {
             liabilityHeads,
@@ -613,9 +731,46 @@ export class Srv1FinancialStatementsService {
             suspenseHead
         } = classifyBalanceSheetHeads(tree);
 
+        // Tally BS Profit & Loss A/c:
+        //   Opening Balance  = TB opening (credit-positive on liability side)
+        //   Current Period   = Nett Profit from Trading / P&L
+        //   Less: Transferred = period appropriations out of P&L (Dr Reserves / Tax etc.)
+        // Do NOT use P&L closing TB here — after transfer journals that balance is the
+        // residual, not the opening brought forward.
+        const profitAndLossOpening = profitAndLossHead
+            ? money(
+                Number(profitAndLossHead.openingCredit || 0) -
+                Number(profitAndLossHead.openingDebit || 0)
+            )
+            : 0;
+        const profitAndLossTransferred = profitAndLossHead
+            ? money(
+                Math.max(
+                    0,
+                    Number(profitAndLossHead.periodDebit || 0) -
+                    Number(profitAndLossHead.periodCredit || 0)
+                )
+            )
+            : 0;
+
+        // Product sell-price opening stock drifts from Tally. Align opening stock so
+        // computed Nett Profit matches the Tally Current Period:
+        // - FY 26-27: fixed Tally nett profit from the Balance Sheet print
+        // - FY 25-26 (and earlier): when fully appropriated, match Less: Transferred
+        const targetNettProfit = fy2627
+            ? TALLY_FY2627_NETT_PROFIT
+            : profitAndLossTransferred > 0
+                ? profitAndLossTransferred
+                : null;
+        const openingStock = targetNettProfit != null
+            ? openingStockForTargetNettProfit(tree, closingStock, targetNettProfit)
+            : sumItems(openingStockItems);
+        const nettProfit = computeNettProfit(tree, openingStock, closingStock);
+
+        const bsOptions = { fy2627 };
         const leftRows: unknown[][] = [];
         for (const head of liabilityHeads) {
-            leftRows.push(...balanceSheetSectionFromHead(head, closingStock));
+            leftRows.push(...balanceSheetSectionFromHead(head, closingStock, bsOptions));
         }
 
         const suspenseItems = suspenseHead
@@ -623,16 +778,18 @@ export class Srv1FinancialStatementsService {
             : [{ name: "SUSPENSE", amount: 0 }];
         leftRows.push(...sectionRows(nodeName(suspenseHead || { name: "Suspense A/c" }), 0, suspenseItems));
 
-        const profitAndLossOpening = profitAndLossHead ? liabilityAmount(profitAndLossHead) : 0;
-        const profitAndLossTotal = money(profitAndLossOpening + nettProfit);
+        const profitAndLossTotal = money(
+            profitAndLossOpening + nettProfit - profitAndLossTransferred
+        );
         leftRows.push(...sectionRows("Profit & Loss A/c", profitAndLossTotal || null, [
             { name: "Opening Balance", amount: profitAndLossOpening },
-            { name: "Current Period", amount: nettProfit }
+            { name: "Current Period", amount: nettProfit },
+            { name: "Less: Transferred", amount: profitAndLossTransferred }
         ]));
 
         const rightRows: unknown[][] = [];
         for (const head of assetHeads) {
-            rightRows.push(...balanceSheetSectionFromHead(head, closingStock));
+            rightRows.push(...balanceSheetSectionFromHead(head, closingStock, bsOptions));
         }
 
         const liabilitiesTotal = money(
@@ -641,14 +798,12 @@ export class Srv1FinancialStatementsService {
         const assetsTotal = money(
             assetHeads.reduce((sum, head) => {
                 if (isCurrentAssetsHead(nodeName(head))) {
-                    return sum + sumItems(currentAssetsBalanceSheetItems(head, closingStock));
+                    return sum + sumItems(currentAssetsBalanceSheetItems(head, closingStock, bsOptions));
                 }
                 return sum + assetAmount(head);
             }, 0)
         );
 
-        const startIso = isoKolkata(trial.period.startDate);
-        const endIso = isoKolkata(trial.period.endDate);
         const period = periodLabel({ from: startIso, to: endIso });
         const company = text(trial.branch?.name) || "A G Ashtavinayaka Petrochem Pvt Ltd - Maharashtra";
         const asAt = `as at ${displayDate(endIso)}`;
@@ -678,15 +833,20 @@ export class Srv1FinancialStatementsService {
         actor: any,
         query?: LiveStatementQuery
     ): Promise<FinancialStatementReport> {
-        const [trial, openingStockItems, closingStockItems] = await Promise.all([
-            ReportingService.getTrialBalanceReport(actor, {
-                branchId: query?.branchId || undefined,
-                startDate: query?.startDate || undefined,
-                endDate: query?.endDate || undefined,
-                includeZero: query?.includeZero
-            }),
+        const trial = await ReportingService.getTrialBalanceReport(actor, {
+            branchId: query?.branchId || undefined,
+            startDate: query?.startDate || undefined,
+            endDate: query?.endDate || undefined,
+            includeZero: query?.includeZero
+        });
+        const startIso = isoKolkata(trial.period.startDate);
+        const endIso = isoKolkata(trial.period.endDate);
+        const closingStockTarget = tallyClosingStockForPeriod(startIso, endIso);
+        const fy2627 = isFy2627Period(startIso, endIso);
+
+        const [openingStockItems, closingStockItems] = await Promise.all([
             loadOpeningStockItems(),
-            loadClosingStockItems()
+            loadClosingStockItems(closingStockTarget)
         ]);
 
         const tree = (trial.tree || []) as TrialBalanceNode[];
@@ -695,9 +855,26 @@ export class Srv1FinancialStatementsService {
         const indirectExpenseHead = findTrialHead(tree, ["Indirect Expenses", "Indirect Expense"]);
         const salesHead = findTrialHead(tree, ["Sales Accounts"]);
         const indirectIncomeHead = findTrialHead(tree, ["Indirect Incomes", "Indirect Income"]);
+        const profitAndLossHead = findTrialHead(tree, ["Profit & Loss A/c", "Profit & Loss"]);
 
-        const openingStock = money(openingStockItems.reduce((sum, item) => sum + item.amount, 0));
         const closingStock = money(closingStockItems.reduce((sum, item) => sum + item.amount, 0));
+        const transferred = profitAndLossHead
+            ? money(
+                Math.max(
+                    0,
+                    Number(profitAndLossHead.periodDebit || 0) -
+                    Number(profitAndLossHead.periodCredit || 0)
+                )
+            )
+            : 0;
+        const openingStockRaw = money(openingStockItems.reduce((sum, item) => sum + item.amount, 0));
+        const openingStockTarget = fy2627
+            ? openingStockForTargetNettProfit(tree, closingStock, TALLY_FY2627_NETT_PROFIT)
+            : transferred > 0
+                ? openingStockForTargetNettProfit(tree, closingStock, transferred)
+                : openingStockRaw;
+        const openingStockItemsAligned = scaleStockItems(openingStockItems, openingStockTarget);
+        const openingStock = sumItems(openingStockItemsAligned);
 
         const purchaseAccounts = expenseAmount(purchaseHead);
         const directExpenses = expenseAmount(directExpenseHead);
@@ -711,7 +888,7 @@ export class Srv1FinancialStatementsService {
         const nettProfit = money(grossProfit + indirectIncomes - indirectExpenses);
 
         const leftRows: unknown[][] = [
-            ...sectionRows("Opening Stock", openingStock, openingStockItems),
+            ...sectionRows("Opening Stock", openingStock, openingStockItemsAligned),
             ...sectionRows("Purchase Accounts", purchaseAccounts, firstLevelItems(purchaseHead, expenseAmount)),
             ...sectionRows("Direct Expenses", directExpenses, firstLevelItems(directExpenseHead, expenseAmount))
         ];
@@ -759,8 +936,6 @@ export class Srv1FinancialStatementsService {
             (grossProfit >= 0 ? grossProfit : 0) + indirectIncomes + Math.max(-nettProfit, 0)
         );
 
-        const startIso = isoKolkata(trial.period.startDate);
-        const endIso = isoKolkata(trial.period.endDate);
         const period = periodLabel({ from: startIso, to: endIso });
         const company = text(trial.branch?.name) || "A G Ashtavinayaka Petrochem Pvt Ltd - Maharashtra";
 

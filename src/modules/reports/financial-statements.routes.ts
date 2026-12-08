@@ -111,9 +111,10 @@ router.get("/profit-and-loss", getLiveProfitAndLossReport);
  *       net Cr (closingDebit - closingCredit < 0) → Liabilities (left),
  *       net Dr (closingDebit - closingCredit > 0) → Assets (right).
  *       Skips P&L trading heads (Purchase/Sales/Direct/Indirect).
- *       Special cases: Suspense A/c (left), Profit & Loss A/c (opening from TB +
- *       Current Period = Nett Profit), Current Assets Opening Stock replaced by
- *       Closing Stock from Product.tempClosingBalance.
+ *       Special cases: Suspense A/c (left), Profit & Loss A/c (Opening from TB
+ *       opening, Current Period = Nett Profit, Less: Transferred = P&L period
+ *       appropriations), Current Assets Opening Stock replaced by Closing Stock
+ *       from Product.tempClosingBalance.
  *       Optional startDate/endDate are passed through to Trial Balance and
  *       drive the statement period label and as-at date.
  *       Use export=true to download an Excel workbook in the same layout as srv1-BlSheet.
