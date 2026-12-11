@@ -272,7 +272,9 @@ router.get("/trial-balance", checkPermission("LEDGER:VIEW"), getTrialBalance);
  *         name: branchId
  *         schema:
  *           type: string
- *         description: Branch filter
+ *         description: >
+ *           Branch filter. For view=AGENCY, filters agency ledgers to this branch;
+ *           when omitted, defaults to the Maharashtra branch.
  *       - in: query
  *         name: isActive
  *         schema:

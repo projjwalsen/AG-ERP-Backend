@@ -23,6 +23,7 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
 
             amount,
 
+            paymentMode,
             paymentThrough,
             transactionRefNo,
             referenceNo,
@@ -47,6 +48,7 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
 
             amount,
 
+            paymentMode,
             paymentThrough,
             transactionRefNo,
             referenceNo,
@@ -57,6 +59,58 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
         return res.status(201).json({
             success: true,
             message: "Transaction created successfully",
+            data: transaction
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export const createAdvanceTransaction = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const actor = (req as any).user;
+        const {
+            branchId,
+            bankAccountId,
+            direction,
+            settlementType,
+            agencyId,
+            thirdPartyAgencyId,
+            purchaseOrderId,
+            salesOrderId,
+            amount,
+            paymentMode,
+            paymentThrough,
+            transactionRefNo,
+            referenceNo,
+            remarks,
+            transactionDate
+        } = req.body;
+
+        const transaction = await TransactionService.createAdvanceTransaction(actor, {
+            branchId,
+            bankAccountId,
+            direction,
+            settlementType,
+            agencyId,
+            thirdPartyAgencyId,
+            purchaseOrderId,
+            salesOrderId,
+            amount,
+            paymentMode,
+            paymentThrough,
+            transactionRefNo,
+            referenceNo,
+            remarks,
+            transactionDate
+        });
+
+        return res.status(201).json({
+            success: true,
+            message:
+                direction === "INWARD"
+                    ? "Advance Receipt created successfully"
+                    : "Advance Payment created successfully",
             data: transaction
         });
     } catch (error) {

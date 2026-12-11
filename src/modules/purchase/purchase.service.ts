@@ -5,7 +5,14 @@ import { RBACService } from "../rbac/rbac.service";
 import { InventoryService } from "../inventory/inventory.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { TransactionService } from "../transaction/transac.service";
 import { buildPurchaseNarration } from "../../core/utils/narration";
+import {
+    attachmentPublicMeta,
+    deleteInvoiceAttachment,
+    resolveInvoiceAttachmentPath,
+    saveInvoiceAttachment
+} from "../../core/utils/localAttachmentStorage";
 
 type PurchaseItemPayload = {
     productId: string;
@@ -924,8 +931,15 @@ export class PurchaseService {
             throw new ApiError("Purchase not found", 404);
         }
 
+        const {
+            attachmentStoredName: _stored,
+            ...safePurchase
+        } = purchase;
+
         return {
-            ...purchase,
+            ...safePurchase,
+
+            ...attachmentPublicMeta(purchase),
 
             subtotalAmount: Number(
                 purchase.subtotalAmount
@@ -962,6 +976,153 @@ export class PurchaseService {
                 )
             }))
         };
+    }
+
+    static async uploadPurchaseAttachment(
+        actor: any,
+        purchaseId: string,
+        file?: Express.Multer.File
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "PURCHASE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const purchase = await prisma.purchase.findUnique({
+            where: { id: purchaseId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!purchase) {
+            throw new ApiError("Purchase not found", 404);
+        }
+
+        const saved = saveInvoiceAttachment(
+            "purchase",
+            purchase.id,
+            file as Express.Multer.File,
+            purchase.attachmentStoredName
+        );
+
+        const updated = await prisma.purchase.update({
+            where: { id: purchase.id },
+            data: {
+                attachmentOriginalName: saved.originalName,
+                attachmentStoredName: saved.storedName,
+                attachmentMimeType: saved.mimeType,
+                attachmentSizeBytes: saved.sizeBytes,
+                attachmentUploadedAt: new Date()
+            }
+        });
+
+        return attachmentPublicMeta(updated);
+    }
+
+    static async getPurchaseAttachmentFile(
+        actor: any,
+        purchaseId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canView = await RBACService.hasPermission(
+            actor.id,
+            "PURCHASE:VIEW"
+        );
+
+        if (!canView) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const purchase = await prisma.purchase.findUnique({
+            where: { id: purchaseId },
+            select: {
+                id: true,
+                attachmentOriginalName: true,
+                attachmentStoredName: true,
+                attachmentMimeType: true
+            }
+        });
+
+        if (!purchase) {
+            throw new ApiError("Purchase not found", 404);
+        }
+
+        if (!purchase.attachmentStoredName) {
+            throw new ApiError("No attachment found for this purchase", 404);
+        }
+
+        const absolutePath = resolveInvoiceAttachmentPath(
+            "purchase",
+            purchase.attachmentStoredName
+        );
+
+        return {
+            absolutePath,
+            originalName: purchase.attachmentOriginalName || "purchase-attachment",
+            mimeType: purchase.attachmentMimeType || "application/octet-stream"
+        };
+    }
+
+    static async deletePurchaseAttachment(
+        actor: any,
+        purchaseId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "PURCHASE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const purchase = await prisma.purchase.findUnique({
+            where: { id: purchaseId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!purchase) {
+            throw new ApiError("Purchase not found", 404);
+        }
+
+        if (!purchase.attachmentStoredName) {
+            throw new ApiError("No attachment found for this purchase", 404);
+        }
+
+        deleteInvoiceAttachment("purchase", purchase.attachmentStoredName);
+
+        await prisma.purchase.update({
+            where: { id: purchase.id },
+            data: {
+                attachmentOriginalName: null,
+                attachmentStoredName: null,
+                attachmentMimeType: null,
+                attachmentSizeBytes: null,
+                attachmentUploadedAt: null
+            }
+        });
+
+        return { hasAttachment: false };
     }
 
     static async approvePurchase(
@@ -1180,6 +1341,16 @@ export class PurchaseService {
                     type: currentType,
                     updatedAt: lockedPurchase.createdAt
                 }
+            });
+
+            /**
+             * Apply approved Advance Payments against this Purchase Order
+             * so invoice outstanding = grandTotal - advances.
+             */
+            await TransactionService.applyOrderAdvancesToInvoice(tx, {
+                purchaseId: lockedPurchase.id,
+                purchaseOrderId: lockedPurchase.purchaseOrderId,
+                invoiceTotal
             });
 
             await LedgerService.postPurchaseApproval(tx, lockedPurchase.id);

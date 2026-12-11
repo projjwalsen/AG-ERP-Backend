@@ -10,6 +10,7 @@ import { RBACService } from "../rbac/rbac.service";
 import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
+import { TransactionService } from "../transaction/transac.service";
 
 /* ============================================================
  * TYPES
@@ -972,6 +973,12 @@ export class PurchaseOrderService {
             );
         }
 
+        const advanceSummary =
+            await TransactionService.getOrderAdvanceSummary(
+                po,
+                "PO"
+            );
+
         return {
 
             purchaseOrderId:
@@ -1013,6 +1020,8 @@ export class PurchaseOrderService {
                 stateCode:
                     po.branch.stateCode
             },
+
+            advanceSummary,
 
             items:
                 po.items.map(item => ({

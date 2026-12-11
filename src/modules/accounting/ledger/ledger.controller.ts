@@ -167,7 +167,7 @@ export const getLedgers = async (req: Request, res: Response, next: NextFunction
             }
 
             if (query.view === "AGENCY") {
-                title = `Agency Ledger - All`;
+                title = `Agency Ledger - ${query.branchId || "Maharashtra"}`;
                 columns = agencyLedgerColumns;
             }
 

@@ -123,6 +123,7 @@ router.get(
  *                 enum:
  *                   - INVOICE_TO_INVOICE
  *                   - LUMPSUM
+ *                   - THIRD_PARTY
  *               paymentThrough:
  *                 type: string
  *                 enum:
@@ -164,6 +165,86 @@ router.post(
     "/create",
     checkPermission("TRANSACTION:WRITE"),
     TransactionController.createTransaction
+);
+
+/**
+ * @openapi
+ * /api/transactions/advance:
+ *   post:
+ *     summary: Create Advance Payment or Advance Receipt against PO/SO
+ *     description: |
+ *       Creates a pending Advance transaction linked to an approved Purchase Order
+ *       (OUTWARD / Advance Payment) or Sales Order (INWARD / Advance Receipt).
+ *
+ *       Settlement type for Advance can only be:
+ *       - LUMPSUM (Direct)
+ *       - THIRD_PARTY
+ *
+ *       Transaction numbers are auto-generated as APAY-YYYY-###### or ARCPT-YYYY-######.
+ *     tags:
+ *       - Transactions
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - branchId
+ *               - direction
+ *               - settlementType
+ *               - agencyId
+ *               - amount
+ *               - paymentThrough
+ *             properties:
+ *               branchId:
+ *                 type: string
+ *               bankAccountId:
+ *                 type: string
+ *               direction:
+ *                 type: string
+ *                 enum: [INWARD, OUTWARD]
+ *               settlementType:
+ *                 type: string
+ *                 enum: [LUMPSUM, THIRD_PARTY]
+ *                 description: Direct = LUMPSUM, Third Party = THIRD_PARTY
+ *               agencyId:
+ *                 type: string
+ *               thirdPartyAgencyId:
+ *                 type: string
+ *               purchaseOrderId:
+ *                 type: string
+ *                 description: Required for Advance Payment (OUTWARD)
+ *               salesOrderId:
+ *                 type: string
+ *                 description: Required for Advance Receipt (INWARD)
+ *               amount:
+ *                 type: number
+ *               paymentMode:
+ *                 type: string
+ *                 enum: [ONLINE, OFFLINE]
+ *               paymentThrough:
+ *                 type: string
+ *                 enum: [CASH, CHEQUE, DD, NEFT, RTGS, UPI, BANK_DEPOSIT]
+ *               transactionRefNo:
+ *                 type: string
+ *               referenceNo:
+ *                 type: string
+ *               remarks:
+ *                 type: string
+ *               transactionDate:
+ *                 type: string
+ *                 format: date-time
+ *     responses:
+ *       201:
+ *         description: Advance transaction created successfully
+ */
+router.post(
+    "/advance",
+    checkPermission("TRANSACTION:WRITE"),
+    TransactionController.createAdvanceTransaction
 );
 
 
@@ -221,6 +302,7 @@ router.post(
  *           enum:
  *             - INVOICE_TO_INVOICE
  *             - LUMPSUM
+ *             - THIRD_PARTY
  *
  *       - in: query
  *         name: suspenseAccount
@@ -342,6 +424,7 @@ router.get(
  *                 enum:
  *                   - INVOICE_TO_INVOICE
  *                   - LUMPSUM
+ *                   - THIRD_PARTY
  *               paymentThrough:
  *                 type: string
  *                 enum:

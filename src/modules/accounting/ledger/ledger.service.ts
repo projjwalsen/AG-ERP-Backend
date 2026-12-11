@@ -747,9 +747,33 @@ export class LedgerService {
         if (query?.view === "AGENCY") {
             // Same pattern as BRANCH: one agency page + one ledger batch,
             // then sum openingBalance / currentBalance in memory.
+            // Prefer selected/access branch; fall back to Maharashtra.
+            let agencyBranchId = branchId;
+            if (!agencyBranchId) {
+                const maharashtraBranch = await prisma.branch.findFirst({
+                    where: {
+                        isActive: true,
+                        OR: [
+                            { name: { contains: "Maharashtra", mode: "insensitive" } },
+                            { code: { contains: "MAHARASHTRA", mode: "insensitive" } },
+                            { code: { equals: "AG_ASHTAVINAYAKA_PETROCHEM-MH", mode: "insensitive" } },
+                            { state: { equals: "Maharashtra", mode: "insensitive" } }
+                        ]
+                    },
+                    select: { id: true },
+                    orderBy: { createdAt: "asc" }
+                });
+
+                if (!maharashtraBranch) {
+                    throw new ApiError("Maharashtra branch not found", 404);
+                }
+
+                agencyBranchId = maharashtraBranch.id;
+            }
+
             const agencyWhere: Prisma.AgencyWhereInput = {
                 isActive: true,
-                ledger: { some: {} },
+                ledger: { some: { branchId: agencyBranchId } },
                 ...(query?.search && {
                     OR: [
                         { name: { contains: query.search, mode: "insensitive" } },
@@ -766,8 +790,7 @@ export class LedgerService {
                         name: true,
                         gstin: true,
                         createdAt: true,
-                        updatedAt: true,
-                        _count: { select: { ledger: true } }
+                        updatedAt: true
                     },
                     orderBy: { name: "asc" },
                     ...(query?.export ? {} : { skip, take: limit })
@@ -777,7 +800,10 @@ export class LedgerService {
 
             const agencyLedgers = agencies.length
                 ? await prisma.ledger.findMany({
-                    where: { agencyId: { in: agencies.map(agency => agency.id) } },
+                    where: {
+                        agencyId: { in: agencies.map(agency => agency.id) },
+                        branchId: agencyBranchId
+                    },
                     select: {
                         agencyId: true,
                         category: true,
@@ -816,7 +842,8 @@ export class LedgerService {
                     id: agency.id,
                     name: agency.name,
                     gstin: agency.gstin,
-                    ledgerCount: agency._count.ledger,
+                    branchId: agencyBranchId,
+                    ledgerCount: ledgers.length,
                     openingBalance: money(openingBalance),
                     totalReceivable: money(amountReceivable),
                     totalPayable: money(amountPayable),

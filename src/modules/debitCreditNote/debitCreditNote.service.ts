@@ -385,18 +385,17 @@ export class DebitCreditNoteService {
             payload.sourceType ===
             DebitCreditNoteSourceType.SALE
         ) {
-            if (!payload.saleId) {
-                throw new ApiError(
-                    "Sale ID is required",
-                    400
-                );
-            }
-
             if (payload.purchaseId) {
                 throw new ApiError(
                     "purchaseId cannot be provided for SALE note",
                     400
                 );
+            }
+
+            // Invoice linkage is optional. Unlinked notes stay valid for
+            // legacy/accounting-only flows; when saleId is set, validate it.
+            if (!payload.saleId) {
+                return null;
             }
 
             const sale =

@@ -8,7 +8,14 @@ import { InvoiceRenderer } from "../../core/utils/invoiceRenderer";
 import { randomUUID } from "crypto";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { TransactionService } from "../transaction/transac.service";
 import { buildSaleNarration } from "../../core/utils/narration";
+import {
+    attachmentPublicMeta,
+    deleteInvoiceAttachment,
+    resolveInvoiceAttachmentPath,
+    saveInvoiceAttachment
+} from "../../core/utils/localAttachmentStorage";
 
 /**
  * GST split rule: the branch state code is taken from the first two digits
@@ -1251,7 +1258,162 @@ export class SalesService {
             throw new ApiError("Sale not found", 404);
         }
 
-        return sale;
+        const {
+            attachmentStoredName: _stored,
+            ...safeSale
+        } = sale;
+
+        return {
+            ...safeSale,
+            ...attachmentPublicMeta(sale)
+        };
+    }
+
+    static async uploadSaleAttachment(
+        actor: any,
+        saleId: string,
+        file?: Express.Multer.File
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "SALE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        const saved = saveInvoiceAttachment(
+            "sale",
+            sale.id,
+            file as Express.Multer.File,
+            sale.attachmentStoredName
+        );
+
+        const updated = await prisma.sale.update({
+            where: { id: sale.id },
+            data: {
+                attachmentOriginalName: saved.originalName,
+                attachmentStoredName: saved.storedName,
+                attachmentMimeType: saved.mimeType,
+                attachmentSizeBytes: saved.sizeBytes,
+                attachmentUploadedAt: new Date()
+            }
+        });
+
+        return attachmentPublicMeta(updated);
+    }
+
+    static async getSaleAttachmentFile(
+        actor: any,
+        saleId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canView = await RBACService.hasPermission(
+            actor.id,
+            "SALE:VIEW"
+        );
+
+        if (!canView) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentOriginalName: true,
+                attachmentStoredName: true,
+                attachmentMimeType: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        if (!sale.attachmentStoredName) {
+            throw new ApiError("No attachment found for this sale", 404);
+        }
+
+        const absolutePath = resolveInvoiceAttachmentPath(
+            "sale",
+            sale.attachmentStoredName
+        );
+
+        return {
+            absolutePath,
+            originalName: sale.attachmentOriginalName || "sale-attachment",
+            mimeType: sale.attachmentMimeType || "application/octet-stream"
+        };
+    }
+
+    static async deleteSaleAttachment(
+        actor: any,
+        saleId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "SALE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        if (!sale.attachmentStoredName) {
+            throw new ApiError("No attachment found for this sale", 404);
+        }
+
+        deleteInvoiceAttachment("sale", sale.attachmentStoredName);
+
+        await prisma.sale.update({
+            where: { id: sale.id },
+            data: {
+                attachmentOriginalName: null,
+                attachmentStoredName: null,
+                attachmentMimeType: null,
+                attachmentSizeBytes: null,
+                attachmentUploadedAt: null
+            }
+        });
+
+        return { hasAttachment: false };
     }
 
     /**
@@ -1621,6 +1783,16 @@ export class SalesService {
                     type: currentType,
                     updatedAt: lockedSale.createdAt
                 }
+            });
+
+            /**
+             * Apply approved Advance Receipts against this Sales Order
+             * so invoice outstanding = grandTotal - advances.
+             */
+            await TransactionService.applyOrderAdvancesToInvoice(tx, {
+                saleId: lockedSale.id,
+                salesOrderId: lockedSale.salesOrderId,
+                invoiceTotal
             });
 
             await LedgerService.postSaleApproval(tx, lockedSale.id);

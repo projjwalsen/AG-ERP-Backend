@@ -10,6 +10,7 @@ import { apiReference } from '@scalar/express-api-reference';
 import { swaggerSpec } from './core/docs/swagger';
 import routes from "./routes/index"
 import cookieParser from 'cookie-parser';
+import { ensureAttachmentDirs } from './core/utils/localAttachmentStorage';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -71,6 +72,9 @@ const startServer = async () => {
     // Test database connection
     await prisma.$connect();
     logger.info('Database connected successfully');
+
+    ensureAttachmentDirs();
+    logger.info('Invoice attachment directories ready');
 
     app.listen(PORT, () => {
       logger.info(`Server running on port ${PORT}`);

@@ -26,6 +26,8 @@ const REFERENCE_KEYS = [
     "voucherNo",
     "purchaseOrderNo",
     "poNo",
+    "salesOrderNo",
+    "soNo",
     "orderNo",
     "noteNo",
     "transactionNo",

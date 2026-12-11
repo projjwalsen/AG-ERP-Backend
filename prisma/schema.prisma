@@ -56,6 +56,8 @@ model User {
   manufacturesApproved     ProductManufacture[] @relation("ManufactureApprovedBy")
   purchaseOrders           PurchaseOrder[]      @relation("PurchaseOrderCreatedBy")
   purchaseOrdersApproved   PurchaseOrder[]      @relation("PurchaseOrderApprovedBy")
+  salesOrders              SalesOrder[]         @relation("SalesOrderCreatedBy")
+  salesOrdersApproved      SalesOrder[]         @relation("SalesOrderApprovedBy")
   createdById  String?
   createdBy    User?   @relation("UserCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdUsers User[]  @relation("UserCreatedBy")
@@ -106,6 +108,7 @@ model Branch {
   debitCreditNotes     DebitCreditNote[]
   productManufactures  ProductManufacture[]
   purchaseOrders       PurchaseOrder[]
+  salesOrders          SalesOrder[]
   accessLogs           AccessLog[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -254,6 +257,7 @@ model Agency {
   outstanding            AgencyOutstanding[]
   productLedgerEntries   ProductLedgerEntry[]
   purchaseOrders         PurchaseOrder[]
+  salesOrders            SalesOrder[]
   journals               Journal[]
 
   createdAt DateTime @default(now())
@@ -389,6 +393,7 @@ model Product {
   manufactures              ProductManufacture[]            @relation("ManufacturedOutputProduct")
   manufacturingConsumptions ProductManufactureConsumption[]
   purchaseOrderItems        PurchaseOrderItem[]
+  salesOrderItems           SalesOrderItem[]
 
   @@index([sku])
   @@index([category])
@@ -613,6 +618,17 @@ model Purchase {
   remarks String?
 
   /**
+   * ---------------- Local invoice attachment ----------------
+   * File lives on backend machine under
+   * Documents/Purchase Attachment/
+   */
+  attachmentOriginalName String?
+  attachmentStoredName   String?
+  attachmentMimeType     String?
+  attachmentSizeBytes    Int?
+  attachmentUploadedAt   DateTime?
+
+  /**
    * ---------------- Audit ----------------
    */
   createdById String?
@@ -754,6 +770,9 @@ model Sale {
 
   invoiceNo String @unique
 
+  salesOrderId String?
+  salesOrder   SalesOrder? @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+
   /**
    * Invoice Meta Fields *
    */
@@ -776,6 +795,17 @@ model Sale {
 
   status  SalesStatus @default(PENDING)
   remarks String?
+
+  /**
+   * ---------------- Local invoice attachment ----------------
+   * File lives on backend machine under
+   * Documents/Sale Attachment/
+   */
+  attachmentOriginalName String?
+  attachmentStoredName   String?
+  attachmentMimeType     String?
+  attachmentSizeBytes    Int?
+  attachmentUploadedAt   DateTime?
 
   subTotalAmount Decimal @default(0.00) @db.Decimal(18, 2)
   totalGSTAmount Decimal @default(0.00) @db.Decimal(18, 2)
@@ -813,6 +843,7 @@ model Sale {
 
   @@index([agencyId])
   @@index([branchId])
+  @@index([salesOrderId])
   @@index([status])
   @@index([bankAccountId])
 }
@@ -939,6 +970,7 @@ enum TransactionPaymentType {
 enum SettlementType {
   INVOICE_TO_INVOICE
   LUMPSUM
+  THIRD_PARTY
 }
 
 enum PaymentMode {
@@ -993,6 +1025,17 @@ model Transaction {
   saleId String?
   sale   Sale?   @relation(fields: [saleId], references: [id], onDelete: SetNull)
 
+  /**
+   * Advance Payment / Receipt against an order.
+   * OUTWARD advance → purchaseOrderId
+   * INWARD advance  → salesOrderId
+   */
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+
+  salesOrderId String?
+  salesOrder   SalesOrder? @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+
   amount Decimal @db.Decimal(18, 2)
 
   // Accounting voucher operation. The imported Excel account head is stored
@@ -1038,6 +1081,8 @@ model Transaction {
 
   @@index([type])
   @@index([transactionDate])
+  @@index([purchaseOrderId])
+  @@index([salesOrderId])
 }
 
 enum AllocationSource {
@@ -1676,7 +1721,8 @@ model PurchaseOrder {
    * One PO may eventually arrive through multiple
    * supplier invoices / deliveries.
    */
-  purchases Purchase[]
+  purchases    Purchase[]
+  transactions Transaction[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1716,6 +1762,108 @@ model PurchaseOrderItem {
   @@index([productId])
 
   @@unique([purchaseOrderId, productId])
+}
+
+enum SalesOrderStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model SalesOrder {
+  id String @id @default(uuid())
+
+  /**
+   * Auto generated
+   */
+  soNo String @unique
+
+  soDate DateTime @default(now())
+
+  /**
+   * Customer
+   */
+  agencyId String
+  agency   Agency @relation(fields: [agencyId], references: [id], onDelete: Restrict)
+
+  /**
+   * Branch fulfilling the order
+   */
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  /**
+   * Commercial total - NO GST
+   */
+  subtotalAmount Decimal @default(0.00) @db.Decimal(18, 2)
+
+  remarks String?
+
+  status SalesOrderStatus @default(PENDING)
+
+  /**
+   * Audit
+   */
+  createdById String?
+  createdBy   User? @relation("SalesOrderCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  approvedById String?
+  approvedBy   User? @relation("SalesOrderApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  approvedAt DateTime?
+
+  rejectedAt       DateTime?
+  rejectionRemarks String?
+
+  items SalesOrderItem[]
+
+  /**
+   * Actual sales generated against this SO.
+   * Keep this one-to-many.
+   * One SO may eventually ship through multiple
+   * customer invoices / deliveries.
+   */
+  sales        Sale[]
+  transactions Transaction[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([agencyId])
+  @@index([branchId])
+  @@index([status])
+  @@index([soDate])
+}
+
+model SalesOrderItem {
+  id String @id @default(uuid())
+
+  salesOrderId String
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+
+  productId String
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  /** Ordered quantity */
+  quantity Decimal @db.Decimal(18, 3)
+
+  unit ProductUnit
+
+  /** Quoted/ordered selling price */
+  sellingPrice Decimal @db.Decimal(18, 2)
+
+  /** quantity × sellingPrice */
+  totalAmount Decimal @db.Decimal(18, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([salesOrderId])
+  @@index([productId])
+
+  @@unique([salesOrderId, productId])
 }
 
 enum AccessLogOperation {

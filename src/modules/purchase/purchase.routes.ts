@@ -2,6 +2,7 @@ import { Router } from "express";
 import * as PurchaseController from "./purchase.controller";
 import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
+import { purchaseAttachmentUpload } from "./purchase.attachment.multer";
 
 const router = Router();
 
@@ -296,6 +297,87 @@ router.get(
     "/:purchaseId",
     checkPermission("PURCHASE:VIEW"),
     PurchaseController.getPurchaseById
+);
+
+/**
+ * @openapi
+ * /api/purchases/{purchaseId}/attachment:
+ *   post:
+ *     tags:
+ *       - Purchases
+ *     summary: Upload purchase invoice attachment (PDF/XLSX)
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: purchaseId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             required: [file]
+ *             properties:
+ *               file:
+ *                 type: string
+ *                 format: binary
+ *     responses:
+ *       200:
+ *         description: Attachment uploaded
+ *   get:
+ *     tags:
+ *       - Purchases
+ *     summary: View purchase invoice attachment (inline)
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: purchaseId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Attachment file stream
+ *   delete:
+ *     tags:
+ *       - Purchases
+ *     summary: Delete purchase invoice attachment
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: purchaseId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Attachment deleted
+ */
+router.post(
+    "/:purchaseId/attachment",
+    checkPermission("PURCHASE:WRITE"),
+    purchaseAttachmentUpload.single("file"),
+    auditLog({ module: "PURCHASE", operation: "UPDATE", entityType: "Purchase", entityLabel: "Purchase Attachment" }),
+    PurchaseController.uploadPurchaseAttachment
+);
+
+router.get(
+    "/:purchaseId/attachment",
+    checkPermission("PURCHASE:VIEW"),
+    PurchaseController.viewPurchaseAttachment
+);
+
+router.delete(
+    "/:purchaseId/attachment",
+    checkPermission("PURCHASE:WRITE"),
+    auditLog({ module: "PURCHASE", operation: "DELETE", entityType: "Purchase", entityLabel: "Purchase Attachment" }),
+    PurchaseController.deletePurchaseAttachment
 );
 
 

@@ -2,6 +2,7 @@ import { Router } from "express";
 import * as SalesController from "./sales.controller";
 import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
+import { salesAttachmentUpload } from "./sales.attachment.multer";
 
 const router = Router();
 
@@ -302,6 +303,87 @@ router.get(
     "/:saleId",
     checkPermission("SALE:VIEW"),
     SalesController.getSaleById
+);
+
+/**
+ * @openapi
+ * /api/sales/{saleId}/attachment:
+ *   post:
+ *     tags:
+ *       - Sales
+ *     summary: Upload sale invoice attachment (PDF/XLSX)
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: saleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             required: [file]
+ *             properties:
+ *               file:
+ *                 type: string
+ *                 format: binary
+ *     responses:
+ *       200:
+ *         description: Attachment uploaded
+ *   get:
+ *     tags:
+ *       - Sales
+ *     summary: View sale invoice attachment (inline)
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: saleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Attachment file stream
+ *   delete:
+ *     tags:
+ *       - Sales
+ *     summary: Delete sale invoice attachment
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: saleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Attachment deleted
+ */
+router.post(
+    "/:saleId/attachment",
+    checkPermission("SALE:WRITE"),
+    salesAttachmentUpload.single("file"),
+    auditLog({ module: "SALE", operation: "UPDATE", entityType: "Sale", entityLabel: "Sale Attachment" }),
+    SalesController.uploadSaleAttachment
+);
+
+router.get(
+    "/:saleId/attachment",
+    checkPermission("SALE:VIEW"),
+    SalesController.viewSaleAttachment
+);
+
+router.delete(
+    "/:saleId/attachment",
+    checkPermission("SALE:WRITE"),
+    auditLog({ module: "SALE", operation: "DELETE", entityType: "Sale", entityLabel: "Sale Attachment" }),
+    SalesController.deleteSaleAttachment
 );
 
 

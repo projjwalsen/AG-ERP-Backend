@@ -1,4 +1,4 @@
-import { DebitCreditNoteStatus, DebitCreditNoteType, TransactionDirection, TransactionStatus, PaymentMode, PaymentType, OutstandingType, SettlementType, Prisma, SalesStatus, PurchaseStatus, Transaction, VoucherType } from "@prisma/client";
+import { DebitCreditNoteStatus, DebitCreditNoteType, TransactionDirection, TransactionStatus, PaymentMode, PaymentType, OutstandingType, SettlementType, Prisma, SalesStatus, PurchaseStatus, Transaction, VoucherType, TransactionPaymentType, PurchaseOrderStatus, SalesOrderStatus } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { randomUUID } from "crypto";
@@ -15,6 +15,8 @@ type TransactionPayload = {
     thirdPartyAgencyId?: string;
     saleId?: string;
     purchaseId?: string;
+    purchaseOrderId?: string;
+    salesOrderId?: string;
     amount: number;
     voucherType?: VoucherType;
     type?: string;
@@ -22,10 +24,32 @@ type TransactionPayload = {
     debitCreditNoteId?: string;
     transactionDate?: string | Date;
     paymentMode?: PaymentMode;
+    paymentType?: TransactionPaymentType;
     paymentThrough?: PaymentType;
     transactionRefNo?: string;
     referenceNo?: string;
     remarks?: string;
+}
+
+type AdvanceTransactionPayload = {
+    branchId: string;
+    bankAccountId?: string;
+    direction: TransactionDirection;
+    /**
+     * Advance settlement: Direct = LUMPSUM, Third Party = THIRD_PARTY
+     */
+    settlementType: SettlementType;
+    agencyId: string;
+    thirdPartyAgencyId?: string;
+    purchaseOrderId?: string;
+    salesOrderId?: string;
+    amount: number;
+    paymentMode?: PaymentMode;
+    paymentThrough: PaymentType;
+    transactionRefNo?: string;
+    referenceNo?: string;
+    remarks?: string;
+    transactionDate?: string | Date;
 }
 
 type TransactionOperationOptions = {
@@ -124,6 +148,56 @@ export class TransactionService {
             .toUpperCase();
 
         return `TRX-${unique}`;
+    }
+
+    /**
+     * Sequential advance reference numbers:
+     * ARCPT-2026-000001 / APAY-2026-000001
+     */
+    private static async generateAdvanceTransactionNo(
+        tx: Prisma.TransactionClient,
+        direction: TransactionDirection
+    ) {
+        const year = new Date().getFullYear();
+        const prefix =
+            direction === TransactionDirection.INWARD
+                ? `ARCPT-${year}-`
+                : `APAY-${year}-`;
+
+        const latest = await tx.transaction.findFirst({
+            where: {
+                transactionNo: {
+                    startsWith: prefix
+                }
+            },
+            select: {
+                transactionNo: true
+            },
+            orderBy: {
+                transactionNo: "desc"
+            }
+        });
+
+        let sequence = 1;
+
+        if (latest) {
+            const last = Number(latest.transactionNo.split("-").pop());
+            if (Number.isFinite(last)) {
+                sequence = last + 1;
+            }
+        }
+
+        return `${prefix}${String(sequence).padStart(6, "0")}`;
+    }
+
+    private static isAdvanceTransaction(
+        transaction: Pick<Transaction, "purchaseOrderId" | "salesOrderId">
+    ) {
+        return Boolean(transaction.purchaseOrderId || transaction.salesOrderId);
+    }
+
+    private static money(value: unknown) {
+        return Math.round(Number(value || 0) * 100) / 100;
     }
 
     private static async getSettings() {
@@ -510,48 +584,44 @@ export class TransactionService {
         }
     }
 
+    /**
+     * LUMPSUM = Direct settlement against one agency.
+     * Third party is forbidden here.
+     */
     private static async validateLumpsumSettlement(
         tx: Prisma.TransactionClient,
         actor: any,
         payload: TransactionPayload
     ) {
-        if(!payload.agencyId) {
+        if (!payload.agencyId) {
             throw new ApiError(
                 "Primary Agency is required",
                 400
             );
         }
 
-        if(!payload.thirdPartyAgencyId) {
+        if (payload.thirdPartyAgencyId) {
             throw new ApiError(
-                "Third Party Agency is required",
+                "Third Party Agency is not allowed in Lumpsum (Direct) Settlement. Use THIRD_PARTY settlement type.",
                 400
             );
         }
 
-        if(
-            payload.saleId ||
-            payload.purchaseId
-        ) {
+        if (payload.saleId || payload.purchaseId) {
             throw new ApiError(
                 "Invoice selection is not allowed in Lumpsum Settlement",
                 400
             );
         }
 
-        if(
-            payload.agencyId ===
-            payload.thirdPartyAgencyId
-        ) {
+        if (payload.purchaseOrderId || payload.salesOrderId) {
             throw new ApiError(
-                "Primary and Third Party Agencies cannot be the same",
+                "PO/SO advances must be created through the Advance Payment/Receipt endpoint",
                 400
             );
         }
 
-        if (
-            payload.amount <= 0
-        ) {
+        if (payload.amount <= 0) {
             throw new ApiError(
                 "Amount should be greater than zero",
                 400
@@ -560,7 +630,85 @@ export class TransactionService {
 
         const settings = await this.getSettings();
 
-        if(settings.allowNegativeTransaction) {
+        if (settings.allowNegativeTransaction) {
+            return;
+        }
+
+        const primaryOutstanding = await this.getAgencyOutstanding(
+            actor,
+            payload.agencyId,
+            payload.branchId,
+            tx
+        );
+
+        if (payload.direction === TransactionDirection.INWARD) {
+            if (payload.amount > primaryOutstanding.amountDue) {
+                throw new ApiError(
+                    `Primary agency outstanding is only ${primaryOutstanding.amountDue}`,
+                    400
+                );
+            }
+        } else if (payload.amount > primaryOutstanding.amountReceivable) {
+            throw new ApiError(
+                `Primary Agency outstanding is only ${primaryOutstanding.amountReceivable}`,
+                400
+            );
+        }
+    }
+
+    /**
+     * THIRD_PARTY = former LUMPSUM+thirdParty behavior.
+     */
+    private static async validateThirdPartySettlement(
+        tx: Prisma.TransactionClient,
+        actor: any,
+        payload: TransactionPayload
+    ) {
+        if (!payload.agencyId) {
+            throw new ApiError(
+                "Primary Agency is required",
+                400
+            );
+        }
+
+        if (!payload.thirdPartyAgencyId) {
+            throw new ApiError(
+                "Third Party Agency is required",
+                400
+            );
+        }
+
+        if (payload.saleId || payload.purchaseId) {
+            throw new ApiError(
+                "Invoice selection is not allowed in Third Party Settlement",
+                400
+            );
+        }
+
+        if (payload.purchaseOrderId || payload.salesOrderId) {
+            throw new ApiError(
+                "PO/SO advances must be created through the Advance Payment/Receipt endpoint",
+                400
+            );
+        }
+
+        if (payload.agencyId === payload.thirdPartyAgencyId) {
+            throw new ApiError(
+                "Primary and Third Party Agencies cannot be the same",
+                400
+            );
+        }
+
+        if (payload.amount <= 0) {
+            throw new ApiError(
+                "Amount should be greater than zero",
+                400
+            );
+        }
+
+        const settings = await this.getSettings();
+
+        if (settings.allowNegativeTransaction) {
             return;
         }
 
@@ -578,65 +726,33 @@ export class TransactionService {
             tx
         );
 
-        if(payload.direction ===
-            TransactionDirection.INWARD
-        ) {
-            /**
-             * Inward clears what they owe us (amountDue)
-             */
-            if(
-                payload.amount >
-                primaryOutstanding.amountDue
-            ) {
+        if (payload.direction === TransactionDirection.INWARD) {
+            if (payload.amount > primaryOutstanding.amountDue) {
                 throw new ApiError(
                     `Primary agency outstanding is only ${primaryOutstanding.amountDue}`,
                     400
-                )
+                );
             }
 
-            /**
-             * Third Party
-             */
-            if(
-                payload.amount >
-                thirdPartyOutstanding.amountReceivable
-            ) {
+            if (payload.amount > thirdPartyOutstanding.amountReceivable) {
                 throw new ApiError(
                     `Third Party agency outstanding is only ${thirdPartyOutstanding.amountReceivable}`,
                     400
-                )
+                );
             }
         } else {
-            /**
-             * Primary Vendor
-             */
-
-            if (
-                payload.amount >
-                primaryOutstanding.amountReceivable
-            ) {
-
+            if (payload.amount > primaryOutstanding.amountReceivable) {
                 throw new ApiError(
                     `Primary Agency outstanding is only ${primaryOutstanding.amountReceivable}`,
                     400
                 );
-
             }
 
-            /**
-             * Third Party Customer
-             */
-
-            if (
-                payload.amount >
-                thirdPartyOutstanding.amountDue
-            ) {
-
+            if (payload.amount > thirdPartyOutstanding.amountDue) {
                 throw new ApiError(
                     `Third Party outstanding is only ${thirdPartyOutstanding.amountDue}`,
                     400
                 );
-
             }
         }
     }
@@ -857,125 +973,212 @@ export class TransactionService {
         }
     }
 
+    /**
+     * Direct LUMPSUM settlement — primary agency only.
+     */
     private static async settleLumpsumPayment(
         tx: Prisma.TransactionClient,
         transaction: Transaction
     ) {
         const amount = Number(transaction.amount);
 
-        if(!transaction.thirdPartyAgencyId) {
+        if (transaction.thirdPartyAgencyId) {
             throw new ApiError(
-                "Third Party Agency is required for Lumpsum Settlement",
+                "Third Party Agency is not allowed in Lumpsum (Direct) Settlement",
                 400
             );
         }
 
-        if(transaction.direction === TransactionDirection.INWARD) {
-            /**
-             * Primary Customer
-             */
-            await this.updatePersistentOutstanding(
-                tx,
-                transaction.agencyId!,
-                transaction.branchId,
-                amount,
-                OutstandingType.CREDIT,
-                "ADD"
-            );
-
-            /**
-             * Third Party Vendor
-             */
-            await this.updatePersistentOutstanding(
-                tx,
-                transaction.thirdPartyAgencyId,
-                transaction.branchId,
-                amount,
-                OutstandingType.DEBIT,
-                "ADD"
-            );
-
-            /**
-             * allocate FIFO for primary agency sales invoices
-             */
-            await this.allocateFIFO(
-                tx,
-                {
-                    transactionId: transaction.id,
-                    agencyId: transaction.agencyId!,
-                    branchId: transaction.branchId,
-                    direction: TransactionDirection.INWARD,
-                    amount
-                }
-            );
-
-            /**
-             * allocate FIFO for third party agency purchase invoices
-             */
-            await this.allocateFIFO(
-                tx,
-                {
-                    transactionId: transaction.id,
-                    agencyId: transaction.thirdPartyAgencyId,
-                    branchId: transaction.branchId,
-                    direction: TransactionDirection.OUTWARD,
-                    amount
-                }
-            );
-        } else {
-            /**
-             * Primary Vendor
-             */
-            await this.updatePersistentOutstanding(
-                tx,
-                transaction.agencyId!,
-                transaction.branchId,
-                amount,
-                OutstandingType.DEBIT,
-                "ADD"
-            );
-
-            /**
-             * Third Party Customer
-             */
-            await this.updatePersistentOutstanding(
-                tx,
-                transaction.thirdPartyAgencyId,
-                transaction.branchId,
-                amount,
-                OutstandingType.CREDIT,
-                "ADD"
-            );
-
-            /**
-             * Allocate Vendor Purchase
-             */
-            await this.allocateFIFO(
-                tx,
-                {
-                    transactionId: transaction.id,
-                    agencyId: transaction.agencyId!,
-                    branchId: transaction.branchId,
-                    direction: TransactionDirection.OUTWARD,
-                    amount
-                }
-            );
-
-            /**
-             * Allocate Customer Sales
-             */
-            await this.allocateFIFO(
-                tx,
-                {
-                    transactionId: transaction.id,
-                    agencyId: transaction.thirdPartyAgencyId,
-                    branchId: transaction.branchId,
-                    direction: TransactionDirection.INWARD,
-                    amount
-                }
+        if (!transaction.agencyId) {
+            throw new ApiError(
+                "Primary Agency is required for Lumpsum Settlement",
+                400
             );
         }
-    };
+
+        await this.updatePersistentOutstanding(
+            tx,
+            transaction.agencyId,
+            transaction.branchId,
+            amount,
+            transaction.direction === TransactionDirection.INWARD
+                ? OutstandingType.CREDIT
+                : OutstandingType.DEBIT,
+            "ADD"
+        );
+
+        await this.allocateFIFO(tx, {
+            transactionId: transaction.id,
+            agencyId: transaction.agencyId,
+            branchId: transaction.branchId,
+            direction: transaction.direction,
+            amount
+        });
+    }
+
+    /**
+     * THIRD_PARTY settlement — former LUMPSUM+thirdParty behavior.
+     */
+    private static async settleThirdPartyPayment(
+        tx: Prisma.TransactionClient,
+        transaction: Transaction
+    ) {
+        const amount = Number(transaction.amount);
+
+        if (!transaction.thirdPartyAgencyId) {
+            throw new ApiError(
+                "Third Party Agency is required for Third Party Settlement",
+                400
+            );
+        }
+
+        if (transaction.direction === TransactionDirection.INWARD) {
+            await this.updatePersistentOutstanding(
+                tx,
+                transaction.agencyId!,
+                transaction.branchId,
+                amount,
+                OutstandingType.CREDIT,
+                "ADD"
+            );
+
+            await this.updatePersistentOutstanding(
+                tx,
+                transaction.thirdPartyAgencyId,
+                transaction.branchId,
+                amount,
+                OutstandingType.DEBIT,
+                "ADD"
+            );
+
+            await this.allocateFIFO(tx, {
+                transactionId: transaction.id,
+                agencyId: transaction.agencyId!,
+                branchId: transaction.branchId,
+                direction: TransactionDirection.INWARD,
+                amount
+            });
+
+            await this.allocateFIFO(tx, {
+                transactionId: transaction.id,
+                agencyId: transaction.thirdPartyAgencyId,
+                branchId: transaction.branchId,
+                direction: TransactionDirection.OUTWARD,
+                amount
+            });
+        } else {
+            await this.updatePersistentOutstanding(
+                tx,
+                transaction.agencyId!,
+                transaction.branchId,
+                amount,
+                OutstandingType.DEBIT,
+                "ADD"
+            );
+
+            await this.updatePersistentOutstanding(
+                tx,
+                transaction.thirdPartyAgencyId,
+                transaction.branchId,
+                amount,
+                OutstandingType.CREDIT,
+                "ADD"
+            );
+
+            await this.allocateFIFO(tx, {
+                transactionId: transaction.id,
+                agencyId: transaction.agencyId!,
+                branchId: transaction.branchId,
+                direction: TransactionDirection.OUTWARD,
+                amount
+            });
+
+            await this.allocateFIFO(tx, {
+                transactionId: transaction.id,
+                agencyId: transaction.thirdPartyAgencyId,
+                branchId: transaction.branchId,
+                direction: TransactionDirection.INWARD,
+                amount
+            });
+        }
+    }
+
+    /**
+     * Advance against PO/SO — update outstanding, no invoice allocations yet.
+     */
+    private static async settleAdvancePayment(
+        tx: Prisma.TransactionClient,
+        transaction: Transaction
+    ) {
+        const amount = Number(transaction.amount);
+
+        if (!transaction.agencyId) {
+            throw new ApiError(
+                "Agency is required for Advance settlement",
+                400
+            );
+        }
+
+        if (transaction.settlementType === SettlementType.THIRD_PARTY) {
+            if (!transaction.thirdPartyAgencyId) {
+                throw new ApiError(
+                    "Third Party Agency is required for Third Party Advance",
+                    400
+                );
+            }
+
+            if (transaction.direction === TransactionDirection.INWARD) {
+                await this.updatePersistentOutstanding(
+                    tx,
+                    transaction.agencyId,
+                    transaction.branchId,
+                    amount,
+                    OutstandingType.CREDIT,
+                    "ADD"
+                );
+
+                await this.updatePersistentOutstanding(
+                    tx,
+                    transaction.thirdPartyAgencyId,
+                    transaction.branchId,
+                    amount,
+                    OutstandingType.DEBIT,
+                    "ADD"
+                );
+            } else {
+                await this.updatePersistentOutstanding(
+                    tx,
+                    transaction.agencyId,
+                    transaction.branchId,
+                    amount,
+                    OutstandingType.DEBIT,
+                    "ADD"
+                );
+
+                await this.updatePersistentOutstanding(
+                    tx,
+                    transaction.thirdPartyAgencyId,
+                    transaction.branchId,
+                    amount,
+                    OutstandingType.CREDIT,
+                    "ADD"
+                );
+            }
+
+            return;
+        }
+
+        await this.updatePersistentOutstanding(
+            tx,
+            transaction.agencyId,
+            transaction.branchId,
+            amount,
+            transaction.direction === TransactionDirection.INWARD
+                ? OutstandingType.CREDIT
+                : OutstandingType.DEBIT,
+            "ADD"
+        );
+    }
 
     private static async calculateFIFOAllocation(
         tx: Prisma.TransactionClient,
@@ -1235,7 +1438,7 @@ export class TransactionService {
 
         return {
 
-            settlementType: SettlementType.LUMPSUM,
+            settlementType: SettlementType.THIRD_PARTY,
 
             direction: params.direction,
 
@@ -1447,10 +1650,24 @@ export class TransactionService {
                             payload
                         );
                         break;
+                    case SettlementType.THIRD_PARTY:
+                        await this.validateThirdPartySettlement(
+                            tx,
+                            actor,
+                            payload
+                        );
+                        break;
                     default:
                         throw new ApiError("Invalid Settlement Type", 400);
                 }
             })
+        }
+
+        if (payload.purchaseOrderId || payload.salesOrderId) {
+            throw new ApiError(
+                "PO/SO advances must be created through POST /api/transactions/advance",
+                400
+            );
         }
 
         /**
@@ -1488,6 +1705,10 @@ export class TransactionService {
                 saleId: payload.saleId,
 
                 purchaseId: payload.purchaseId,
+
+                purchaseOrderId: null,
+
+                salesOrderId: null,
 
                 amount: payload.amount,
 
@@ -1691,6 +1912,8 @@ export class TransactionService {
                     thirdPartyAgency: true,
                     sale: true,
                     purchase: true,
+                    purchaseOrder: true,
+                    salesOrder: true,
                     allocations: {
                         include: {
                             sale: true,
@@ -1735,6 +1958,8 @@ export class TransactionService {
                 thirdPartyAgency: true,
                 sale: true,
                 purchase: true,
+                purchaseOrder: true,
+                salesOrder: true,
                 allocations: {
                     include: {
                         sale: true,
@@ -1897,28 +2122,39 @@ export class TransactionService {
             }
 
             /** Settlement Type */
-            switch (transaction.settlementType) {
-                case SettlementType.INVOICE_TO_INVOICE:
-                    await this.settleInvToInvPayment(
-                        tx,
-                        transaction,
-                        options.allowImportOverSettlement,
-                        options.allowImportPartialSettlement
-                    );
-                    break;
+            if (this.isAdvanceTransaction(transaction)) {
+                await this.settleAdvancePayment(tx, transaction);
+            } else {
+                switch (transaction.settlementType) {
+                    case SettlementType.INVOICE_TO_INVOICE:
+                        await this.settleInvToInvPayment(
+                            tx,
+                            transaction,
+                            options.allowImportOverSettlement,
+                            options.allowImportPartialSettlement
+                        );
+                        break;
 
-                case SettlementType.LUMPSUM:
-                    await this.settleLumpsumPayment(
-                        tx,
-                        transaction
-                    );
-                    break;
+                    case SettlementType.LUMPSUM:
+                        await this.settleLumpsumPayment(
+                            tx,
+                            transaction
+                        );
+                        break;
 
-                default:
-                    throw new ApiError(
-                        "Invalid settlement type",
-                        400
-                    );
+                    case SettlementType.THIRD_PARTY:
+                        await this.settleThirdPartyPayment(
+                            tx,
+                            transaction
+                        );
+                        break;
+
+                    default:
+                        throw new ApiError(
+                            "Invalid settlement type",
+                            400
+                        );
+                }
             }
 
             if (transaction.saleId && transaction.type) {
@@ -2113,6 +2349,16 @@ export class TransactionService {
                     case SettlementType.LUMPSUM:
 
                         await this.validateLumpsumSettlement(
+                            tx,
+                            actor,
+                            finalPayload
+                        );
+
+                        break;
+
+                    case SettlementType.THIRD_PARTY:
+
+                        await this.validateThirdPartySettlement(
                             tx,
                             actor,
                             finalPayload
@@ -2368,5 +2614,514 @@ export class TransactionService {
             };
         })
         .filter(purchase => purchase.outstandingAmount > 0);
+    }
+
+    /* ============================================================
+     * ADVANCE PAYMENT / RECEIPT AGAINST PO / SO
+     * ============================================================ */
+
+    static async getOrderAdvanceSummary(
+        order: {
+            id: string;
+            subtotalAmount: unknown;
+        },
+        kind: "PO" | "SO",
+        tx?: Prisma.TransactionClient
+    ) {
+        const client = tx || prisma;
+
+        const advances = await client.transaction.findMany({
+            where: {
+                status: TransactionStatus.APPROVED,
+                ...(kind === "PO"
+                    ? { purchaseOrderId: order.id }
+                    : { salesOrderId: order.id })
+            },
+            include: {
+                allocations: true
+            },
+            orderBy: {
+                createdAt: "asc"
+            }
+        });
+
+        const advancesTotal = this.money(
+            advances.reduce(
+                (sum, advance) => sum + Number(advance.amount),
+                0
+            )
+        );
+
+        const appliedTotal = this.money(
+            advances.reduce(
+                (sum, advance) =>
+                    sum +
+                    advance.allocations.reduce(
+                        (inner, allocation) =>
+                            inner + Number(allocation.allocatedAmount),
+                        0
+                    ),
+                0
+            )
+        );
+
+        const orderTotal = this.money(order.subtotalAmount);
+        const unappliedAdvances = this.money(
+            Math.max(advancesTotal - appliedTotal, 0)
+        );
+        const remainingAfterAdvance = this.money(
+            Math.max(orderTotal - advancesTotal, 0)
+        );
+
+        return {
+            orderTotal,
+            advancesTotal,
+            appliedTotal,
+            unappliedAdvances,
+            remainingAfterAdvance,
+            advances: advances.map((advance) => ({
+                id: advance.id,
+                transactionNo: advance.transactionNo,
+                amount: Number(advance.amount),
+                settlementType: advance.settlementType,
+                direction: advance.direction,
+                transactionDate: advance.transactionDate,
+                appliedAmount: this.money(
+                    advance.allocations.reduce(
+                        (sum, allocation) =>
+                            sum + Number(allocation.allocatedAmount),
+                        0
+                    )
+                )
+            }))
+        };
+    }
+
+    static async createAdvanceTransaction(
+        actor: any,
+        payload: AdvanceTransactionPayload
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "TRANSACTION:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        if (
+            payload.direction !== TransactionDirection.INWARD &&
+            payload.direction !== TransactionDirection.OUTWARD
+        ) {
+            throw new ApiError("Transaction direction is required", 400);
+        }
+
+        if (
+            payload.settlementType !== SettlementType.LUMPSUM &&
+            payload.settlementType !== SettlementType.THIRD_PARTY
+        ) {
+            throw new ApiError(
+                "Advance settlement type must be LUMPSUM (Direct) or THIRD_PARTY",
+                400
+            );
+        }
+
+        if (!payload.branchId || !payload.agencyId) {
+            throw new ApiError("Branch ID and Agency ID are required", 400);
+        }
+
+        if (!payload.amount || payload.amount <= 0) {
+            throw new ApiError("Amount should be greater than zero", 400);
+        }
+
+        if (!payload.paymentThrough) {
+            throw new ApiError("Payment Through is required", 400);
+        }
+
+        if (
+            payload.settlementType === SettlementType.THIRD_PARTY &&
+            !payload.thirdPartyAgencyId
+        ) {
+            throw new ApiError(
+                "Third Party Agency is required for Third Party Advance",
+                400
+            );
+        }
+
+        if (
+            payload.settlementType === SettlementType.LUMPSUM &&
+            payload.thirdPartyAgencyId
+        ) {
+            throw new ApiError(
+                "Third Party Agency is not allowed for Direct Advance",
+                400
+            );
+        }
+
+        if (
+            payload.thirdPartyAgencyId &&
+            payload.thirdPartyAgencyId === payload.agencyId
+        ) {
+            throw new ApiError(
+                "Primary and Third Party Agencies cannot be the same",
+                400
+            );
+        }
+
+        if (payload.direction === TransactionDirection.OUTWARD) {
+            if (!payload.purchaseOrderId) {
+                throw new ApiError(
+                    "Purchase Order is required for Advance Payment",
+                    400
+                );
+            }
+            if (payload.salesOrderId) {
+                throw new ApiError(
+                    "Sales Order is not allowed on Advance Payment",
+                    400
+                );
+            }
+        } else {
+            if (!payload.salesOrderId) {
+                throw new ApiError(
+                    "Sales Order is required for Advance Receipt",
+                    400
+                );
+            }
+            if (payload.purchaseOrderId) {
+                throw new ApiError(
+                    "Purchase Order is not allowed on Advance Receipt",
+                    400
+                );
+            }
+        }
+
+        this.validatePaymentDetails(
+            payload.paymentThrough,
+            payload.transactionRefNo,
+            payload.referenceNo
+        );
+
+        if (
+            payload.paymentThrough === PaymentType.BANK_DEPOSIT &&
+            !payload.bankAccountId
+        ) {
+            throw new ApiError("Bank Account is required", 400);
+        }
+
+        return prisma.$transaction(async (tx) => {
+            if (payload.bankAccountId) {
+                const bankAccount = await tx.bankAccount.findFirst({
+                    where: {
+                        id: payload.bankAccountId,
+                        branchId: payload.branchId,
+                        isActive: true
+                    }
+                });
+
+                if (!bankAccount) {
+                    throw new ApiError(
+                        "Invalid Bank Account for selected branch",
+                        400
+                    );
+                }
+            }
+
+            const agency = await tx.agency.findUnique({
+                where: { id: payload.agencyId }
+            });
+
+            if (!agency || !agency.isActive) {
+                throw new ApiError("Agency not found or inactive", 404);
+            }
+
+            if (payload.thirdPartyAgencyId) {
+                const thirdParty = await tx.agency.findUnique({
+                    where: { id: payload.thirdPartyAgencyId }
+                });
+
+                if (!thirdParty || !thirdParty.isActive) {
+                    throw new ApiError(
+                        "Third Party Agency not found or inactive",
+                        404
+                    );
+                }
+            }
+
+            let orderTotal = 0;
+
+            if (payload.direction === TransactionDirection.OUTWARD) {
+                const po = await tx.purchaseOrder.findUnique({
+                    where: { id: payload.purchaseOrderId! }
+                });
+
+                if (!po) {
+                    throw new ApiError("Purchase Order not found", 404);
+                }
+
+                if (po.status !== PurchaseOrderStatus.APPROVED) {
+                    throw new ApiError(
+                        "Only approved Purchase Orders can take Advance Payment",
+                        400
+                    );
+                }
+
+                if (po.branchId !== payload.branchId) {
+                    throw new ApiError(
+                        "Branch must match the Purchase Order branch",
+                        400
+                    );
+                }
+
+                if (po.agencyId !== payload.agencyId) {
+                    throw new ApiError(
+                        "Agency must match the Purchase Order vendor",
+                        400
+                    );
+                }
+
+                const summary = await this.getOrderAdvanceSummary(
+                    po,
+                    "PO",
+                    tx
+                );
+
+                if (payload.amount > summary.remainingAfterAdvance) {
+                    throw new ApiError(
+                        `Advance amount exceeds remaining PO value. Remaining: ${summary.remainingAfterAdvance}`,
+                        400
+                    );
+                }
+
+                orderTotal = summary.orderTotal;
+            } else {
+                const so = await tx.salesOrder.findUnique({
+                    where: { id: payload.salesOrderId! }
+                });
+
+                if (!so) {
+                    throw new ApiError("Sales Order not found", 404);
+                }
+
+                if (so.status !== SalesOrderStatus.APPROVED) {
+                    throw new ApiError(
+                        "Only approved Sales Orders can take Advance Receipt",
+                        400
+                    );
+                }
+
+                if (so.branchId !== payload.branchId) {
+                    throw new ApiError(
+                        "Branch must match the Sales Order branch",
+                        400
+                    );
+                }
+
+                if (so.agencyId !== payload.agencyId) {
+                    throw new ApiError(
+                        "Agency must match the Sales Order customer",
+                        400
+                    );
+                }
+
+                const summary = await this.getOrderAdvanceSummary(
+                    so,
+                    "SO",
+                    tx
+                );
+
+                if (payload.amount > summary.remainingAfterAdvance) {
+                    throw new ApiError(
+                        `Advance amount exceeds remaining SO value. Remaining: ${summary.remainingAfterAdvance}`,
+                        400
+                    );
+                }
+
+                orderTotal = summary.orderTotal;
+            }
+
+            const transactionNo = await this.generateAdvanceTransactionNo(
+                tx,
+                payload.direction
+            );
+
+            return tx.transaction.create({
+                data: {
+                    transactionNo,
+                    status: TransactionStatus.PENDING,
+                    settlementType: payload.settlementType,
+                    branchId: payload.branchId,
+                    bankAccountId: payload.bankAccountId || null,
+                    direction: payload.direction,
+                    suspenseAccount: false,
+                    agencyId: payload.agencyId,
+                    thirdPartyAgencyId:
+                        payload.settlementType === SettlementType.THIRD_PARTY
+                            ? payload.thirdPartyAgencyId || null
+                            : null,
+                    purchaseOrderId: payload.purchaseOrderId || null,
+                    salesOrderId: payload.salesOrderId || null,
+                    amount: payload.amount,
+                    transactionDate: payload.transactionDate
+                        ? new Date(payload.transactionDate)
+                        : new Date(),
+                    paymentMode: payload.paymentMode || null,
+                    paymentType:
+                        payload.settlementType === SettlementType.THIRD_PARTY
+                            ? TransactionPaymentType.THIRD_PARTY
+                            : TransactionPaymentType.NORMAL,
+                    paymentThrough: payload.paymentThrough,
+                    transactionRefNo: payload.transactionRefNo || null,
+                    referenceNo: payload.referenceNo || null,
+                    remarks:
+                        payload.remarks?.trim() ||
+                        `Advance against order (order total ${orderTotal})`,
+                    createdById: actor.id
+                },
+                include: {
+                    agency: true,
+                    thirdPartyAgency: true,
+                    purchaseOrder: true,
+                    salesOrder: true,
+                    branch: true,
+                    createdBy: {
+                        select: {
+                            id: true,
+                            name: true
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    /**
+     * When a Sale/Purchase created from SO/PO is approved,
+     * auto-allocate approved unapplied advances to the invoice.
+     * Invoice outstanding becomes grandTotal - applied advances.
+     */
+    static async applyOrderAdvancesToInvoice(
+        tx: Prisma.TransactionClient,
+        params: {
+            saleId?: string;
+            purchaseId?: string;
+            salesOrderId?: string | null;
+            purchaseOrderId?: string | null;
+            invoiceTotal: number;
+        }
+    ) {
+        const invoiceTotal = this.money(params.invoiceTotal);
+
+        if (invoiceTotal <= 0) {
+            return {
+                appliedAmount: 0,
+                remainingOutstanding: 0
+            };
+        }
+
+        let remaining = invoiceTotal;
+        let appliedAmount = 0;
+
+        if (params.saleId && params.salesOrderId) {
+            const advances = await tx.transaction.findMany({
+                where: {
+                    salesOrderId: params.salesOrderId,
+                    status: TransactionStatus.APPROVED,
+                    direction: TransactionDirection.INWARD
+                },
+                include: {
+                    allocations: true
+                },
+                orderBy: {
+                    createdAt: "asc"
+                }
+            });
+
+            for (const advance of advances) {
+                if (remaining <= 0) break;
+
+                const alreadyApplied = advance.allocations.reduce(
+                    (sum, allocation) =>
+                        sum + Number(allocation.allocatedAmount),
+                    0
+                );
+
+                const available = this.money(
+                    Math.max(Number(advance.amount) - alreadyApplied, 0)
+                );
+
+                if (available <= 0) continue;
+
+                const allocation = Math.min(available, remaining);
+
+                await tx.transactionAllocation.create({
+                    data: {
+                        transactionId: advance.id,
+                        saleId: params.saleId,
+                        sourceType: "SALE",
+                        allocatedAmount: allocation
+                    }
+                });
+
+                remaining = this.money(remaining - allocation);
+                appliedAmount = this.money(appliedAmount + allocation);
+            }
+        }
+
+        if (params.purchaseId && params.purchaseOrderId) {
+            const advances = await tx.transaction.findMany({
+                where: {
+                    purchaseOrderId: params.purchaseOrderId,
+                    status: TransactionStatus.APPROVED,
+                    direction: TransactionDirection.OUTWARD
+                },
+                include: {
+                    allocations: true
+                },
+                orderBy: {
+                    createdAt: "asc"
+                }
+            });
+
+            for (const advance of advances) {
+                if (remaining <= 0) break;
+
+                const alreadyApplied = advance.allocations.reduce(
+                    (sum, allocation) =>
+                        sum + Number(allocation.allocatedAmount),
+                    0
+                );
+
+                const available = this.money(
+                    Math.max(Number(advance.amount) - alreadyApplied, 0)
+                );
+
+                if (available <= 0) continue;
+
+                const allocation = Math.min(available, remaining);
+
+                await tx.transactionAllocation.create({
+                    data: {
+                        transactionId: advance.id,
+                        purchaseId: params.purchaseId,
+                        sourceType: "PURCHASE",
+                        allocatedAmount: allocation
+                    }
+                });
+
+                remaining = this.money(remaining - allocation);
+                appliedAmount = this.money(appliedAmount + allocation);
+            }
+        }
+
+        return {
+            appliedAmount,
+            remainingOutstanding: remaining
+        };
     }
 }
