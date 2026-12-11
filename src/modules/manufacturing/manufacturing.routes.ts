@@ -8,11 +8,14 @@ router.use(authMiddleware);
 
 /**
  * @openapi
- * /api/manufacturing/recipes:
+ * /api/manufacturing/preview:
  *   post:
  *     tags: [Manufacturing]
- *     summary: Create a manufacturing recipe
- *     description: Creates a draft BOM recipe for an existing manufactured product. Creating a recipe does not create stock or manufacture goods.
+ *     summary: Preview blending cost, density and stock
+ *     description: >
+ *       Validates composition lines (product + batch + qty), checks available batch stock,
+ *       computes raw-material cost, overhead, unit cost and weighted-average output density.
+ *       Does not change inventory.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -21,164 +24,61 @@ router.use(authMiddleware);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [outputProductId, outputQuantity, outputUnit, items]
+ *             required: [branchId, outputProductId, outputQuantity, outputUnit, items]
  *             properties:
+ *               branchId:
+ *                 type: string
  *               outputProductId:
  *                 type: string
- *                 description: Existing product master with productType MANUFACTURED or BOTH
+ *                 description: Product with type MANUFACTURED or BOTH
  *               outputQuantity:
  *                 type: number
  *                 format: double
- *                 example: 1
+ *                 description: Must equal the sum of composition quantities
+ *                 example: 16
  *               outputUnit:
  *                 type: string
- *                 enum: [KG, LTR, MT]
+ *                 enum: [KG, LTR, MT, NOS]
  *                 example: KG
+ *               overheadCost:
+ *                 type: number
+ *                 format: double
+ *                 description: Additional / overhead cost (default 0)
+ *                 example: 100
  *               remarks:
  *                 type: string
  *               items:
  *                 type: array
  *                 minItems: 1
+ *                 description: Composition rows; same product may appear on multiple rows with different batches
  *                 items:
  *                   type: object
- *                   required: [productId, quantity, unit]
+ *                   required: [productId, batchId, quantity, unit]
  *                   properties:
  *                     productId:
  *                       type: string
- *                       description: Raw material product ID
+ *                     batchId:
+ *                       type: string
  *                     quantity:
  *                       type: number
  *                       format: double
- *                       example: 1
+ *                       example: 10
  *                     unit:
  *                       type: string
- *                       enum: [KG, LTR, MT]
+ *                       enum: [KG, LTR, MT, NOS]
  *                       example: KG
+ *                     density:
+ *                       type: number
+ *                       format: double
+ *                       description: Optional override; defaults to product.density
+ *                       example: 0.9
  *     responses:
- *       201:
- *         description: Recipe created in DRAFT status
+ *       200:
+ *         description: Blending preview generated successfully
  *       400:
- *         description: Invalid recipe, duplicate item, self-reference, or circular composition
- *       401:
- *         description: Unauthorized
+ *         description: Invalid composition, unit mismatch, or quantity sum mismatch
  *       404:
- *         description: Product not found
- */
-router.post("/recipes", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "ManufacturingRecipe", entityLabel: "Manufacturing Recipe" }), controller.createRecipe);
-
-/**
- * @openapi
- * /api/manufacturing/recipes:
- *   get:
- *     tags: [Manufacturing]
- *     summary: List manufacturing recipes
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: query
- *         name: status
- *         schema:
- *           type: string
- *           enum: [DRAFT, APPROVED, LOCKED, REJECTED]
- *         required: false
- *     responses:
- *       200:
- *         description: Recipes retrieved successfully
- *       401:
- *         description: Unauthorized
- */
-router.get("/recipes", checkPermission("PRODUCT:VIEW"), controller.listRecipes);
-
-/**
- * @openapi
- * /api/manufacturing/recipes/{recipeId}/approve:
- *   patch:
- *     tags: [Manufacturing]
- *     summary: Approve a manufacturing recipe
- *     description: Approves a draft recipe. The previously approved recipe for the same output product is locked.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: recipeId
- *         required: true
- *         schema:
- *           type: string
- *     responses:
- *       200:
- *         description: Recipe approved successfully
- *       400:
- *         description: Recipe is not a draft or output product is not manufactured
- *       404:
- *         description: Recipe not found
- */
-router.patch("/recipes/:recipeId/approve", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "ManufacturingRecipe", entityLabel: "Manufacturing Recipe" }), controller.approveRecipe);
-
-/**
- * @openapi
- * /api/manufacturing/recipes/{recipeId}/reject:
- *   patch:
- *     tags: [Manufacturing]
- *     summary: Reject a manufacturing recipe
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: recipeId
- *         required: true
- *         schema:
- *           type: string
- *     requestBody:
- *       required: false
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               remarks:
- *                 type: string
- *     responses:
- *       200:
- *         description: Recipe rejected successfully
- *       400:
- *         description: Only draft recipes can be rejected
- */
-router.patch("/recipes/:recipeId/reject", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "ManufacturingRecipe", entityLabel: "Manufacturing Recipe" }), controller.rejectRecipe);
-
-/**
- * @openapi
- * /api/manufacturing/preview:
- *   post:
- *     tags: [Manufacturing]
- *     summary: Preview manufacturing requirements and cost
- *     description: Calculates required raw material quantities, FIFO batch allocations, shortages, and manufacturing cost without changing inventory.
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [recipeId, branchId, outputQuantity]
- *             properties:
- *               recipeId:
- *                 type: string
- *               branchId:
- *                 type: string
- *               outputQuantity:
- *                 type: number
- *                 format: double
- *                 example: 100
- *               remarks:
- *                 type: string
- *     responses:
- *       200:
- *         description: Manufacturing preview generated successfully
- *       400:
- *         description: Recipe is not approved or output quantity is invalid
- *       404:
- *         description: Recipe not found
+ *         description: Product or batch not found
  */
 router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManufacture);
 
@@ -187,8 +87,11 @@ router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManuf
  * /api/manufacturing/manufactures:
  *   post:
  *     tags: [Manufacturing]
- *     summary: Create a manufacturing document
- *     description: Creates a draft manufacturing document from an approved recipe. No inventory, ledger, or accounting changes occur until approval.
+ *     summary: Create a blending document
+ *     description: >
+ *       Creates a DRAFT blending manufacture with explicit batch composition lines.
+ *       No inventory, ledger, or accounting changes occur until approval.
+ *       Output quantity must equal the sum of input quantities.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -197,34 +100,65 @@ router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManuf
  *         application/json:
  *           schema:
  *             type: object
- *             required: [recipeId, branchId, outputQuantity]
+ *             required: [branchId, outputProductId, outputQuantity, outputUnit, items]
  *             properties:
- *               recipeId:
- *                 type: string
  *               branchId:
  *                 type: string
+ *               outputProductId:
+ *                 type: string
  *               outputQuantity:
+ *                 type: number
+ *                 format: double
+ *                 example: 16
+ *               outputUnit:
+ *                 type: string
+ *                 enum: [KG, LTR, MT, NOS]
+ *                 example: KG
+ *               overheadCost:
  *                 type: number
  *                 format: double
  *                 example: 100
  *               remarks:
  *                 type: string
+ *               items:
+ *                 type: array
+ *                 minItems: 1
+ *                 items:
+ *                   type: object
+ *                   required: [productId, batchId, quantity, unit]
+ *                   properties:
+ *                     productId:
+ *                       type: string
+ *                     batchId:
+ *                       type: string
+ *                     quantity:
+ *                       type: number
+ *                     unit:
+ *                       type: string
+ *                       enum: [KG, LTR, MT, NOS]
+ *                     density:
+ *                       type: number
  *     responses:
  *       201:
- *         description: Manufacturing document created in DRAFT status
+ *         description: Blending document created in DRAFT status
  *       400:
- *         description: Insufficient stock, invalid quantity, or recipe is not approved
+ *         description: Insufficient stock, invalid quantity, or invalid composition
  *       403:
  *         description: Branch access denied
  */
-router.post("/manufactures", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "Manufacture", entityLabel: "Manufacture" }), controller.createManufacture);
+router.post(
+    "/manufactures",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "Manufacture", entityLabel: "Blending" }),
+    controller.createManufacture
+);
 
 /**
  * @openapi
  * /api/manufacturing/manufactures:
  *   get:
  *     tags: [Manufacturing]
- *     summary: List manufacturing documents
+ *     summary: List manufacturing / blending documents
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -248,8 +182,11 @@ router.get("/manufactures", checkPermission("PRODUCT:VIEW"), controller.listManu
  * /api/manufacturing/manufactures/{manufactureId}/approve:
  *   patch:
  *     tags: [Manufacturing]
- *     summary: Approve manufacturing
- *     description: Rechecks FIFO stock inside a transaction, consumes raw materials, creates finished goods inventory, writes product-ledger movements, and creates a balanced accounting voucher.
+ *     summary: Approve blending
+ *     description: >
+ *       Re-validates selected batch stock, deducts input batches, creates an output batch,
+ *       updates output product density to the weighted average, writes product-ledger movements,
+ *       and posts a balanced journal (including overhead credit when overheadCost > 0).
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -260,20 +197,25 @@ router.get("/manufactures", checkPermission("PRODUCT:VIEW"), controller.listManu
  *           type: string
  *     responses:
  *       200:
- *         description: Manufacturing approved successfully
+ *         description: Blending approved successfully
  *       400:
  *         description: Insufficient stock or invalid manufacturing document
  *       409:
- *         description: Manufacturing document was already processed or stock changed concurrently
+ *         description: Manufacturing document was already processed
  */
-router.patch("/manufactures/:manufactureId/approve", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "Manufacture", entityLabel: "Manufacture" }), controller.approveManufacture);
+router.patch(
+    "/manufactures/:manufactureId/approve",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "Manufacture", entityLabel: "Blending" }),
+    controller.approveManufacture
+);
 
 /**
  * @openapi
  * /api/manufacturing/manufactures/{manufactureId}/reject:
  *   patch:
  *     tags: [Manufacturing]
- *     summary: Reject manufacturing
+ *     summary: Reject blending
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -293,10 +235,15 @@ router.patch("/manufactures/:manufactureId/approve", checkPermission("PRODUCT:WR
  *                 type: string
  *     responses:
  *       200:
- *         description: Manufacturing rejected successfully
+ *         description: Blending rejected successfully
  *       400:
  *         description: Only draft manufacturing documents can be rejected
  */
-router.patch("/manufactures/:manufactureId/reject", checkPermission("PRODUCT:WRITE"), auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Manufacture", entityLabel: "Manufacture" }), controller.rejectManufacture);
+router.patch(
+    "/manufactures/:manufactureId/reject",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Manufacture", entityLabel: "Blending" }),
+    controller.rejectManufacture
+);
 
 export default router;

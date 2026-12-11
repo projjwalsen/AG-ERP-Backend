@@ -3,7 +3,6 @@ import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { convertKGToLTR } from "../../core/utils/density.utils";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
-import { ManufacturingService } from "../manufacturing/manufacturing.service";
 
 type CreateProductPayload = {
     sku: string;
@@ -23,12 +22,6 @@ type CreateProductPayload = {
     openingStockKG?: number;
 
     sellPricePerUnit: number;
-    recipe?: {
-        outputQuantity: number;
-        outputUnit: ProductUnit;
-        items: { productId: string; quantity: number; unit: ProductUnit }[];
-        remarks?: string;
-    };
 }
 
 type UpdateProductPayload = Partial<CreateProductPayload>;
@@ -121,16 +114,8 @@ export class ProductService {
         const previewLTR = payload.density ? convertKGToLTR(1000, payload.density) : null;
 
         const productType = payload.productType || ProductType.PURCHASED;
-        const shouldCreateRecipe = productType === ProductType.MANUFACTURED || productType === ProductType.BOTH;
 
-        if (shouldCreateRecipe && !payload.recipe) {
-            throw new ApiError(
-                "Recipe payload is required for manufactured products",
-                400
-            );
-        }
-
-        const { product, recipe } = await prisma.$transaction(async tx => {
+        const product = await prisma.$transaction(async tx => {
             const product = await tx.product.create({
                 data: {
                     sku: normalizedSKU,
@@ -177,16 +162,11 @@ export class ProductService {
                 tx
             );
 
-            const recipe = shouldCreateRecipe && payload.recipe
-                ? await ManufacturingService.createRecipeForProduct(actor, product.id, payload.recipe, tx, { autoApprove: true })
-                : null;
-
-            return { product, recipe };
+            return product;
         });
 
         return {
             ...product,
-            recipe,
             conversionPreview: payload.density ? {
                 sampleKg: 1000,
                 equivalentLtr: previewLTR!,

@@ -14,7 +14,9 @@ router.use(authMiddleware);
  *     tags:
  *       - Inventory
  *     summary: Get available inventory batches
- *     description: Fetch batches by optional branch, product and active status filters
+ *     description: >
+ *       Fetch batches by optional branch, product and active status filters.
+ *       Each batch includes product.density for blending composition UI.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -30,7 +32,7 @@ router.use(authMiddleware);
  *         schema:
  *           type: string
  *         required: false
- *         description: Product ID
+ *         description: Product ID (use with branchId when picking composition batches)
  *
  *       - in: query
  *         name: isActive
@@ -41,7 +43,7 @@ router.use(authMiddleware);
  *
  *     responses:
  *       200:
- *         description: Batches fetched successfully
+ *         description: Batches fetched successfully (includes batchNo, available qty, purchasePrice, product.density)
  */
 router.get(
     "/batches",

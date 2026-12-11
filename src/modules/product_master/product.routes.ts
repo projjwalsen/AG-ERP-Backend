@@ -73,35 +73,6 @@ router.use(authMiddleware);
  *                 type: number
  *               sellPricePerUnit:
  *                 type: number
- *               recipe:
- *                 type: object
- *                 description: Required when productType is MANUFACTURED or BOTH
- *                 properties:
- *                   outputQuantity:
- *                     type: number
- *                   outputUnit:
- *                     type: string
- *                     enum:
- *                       - KG
- *                       - LTR
- *                       - MT
- *                   remarks:
- *                     type: string
- *                   items:
- *                     type: array
- *                     items:
- *                       type: object
- *                       properties:
- *                         productId:
- *                           type: string
- *                         quantity:
- *                           type: number
- *                         unit:
- *                           type: string
- *                           enum:
- *                             - KG
- *                             - LTR
- *                             - MT
  *     responses:
  *       201:
  *         description: Product created successfully

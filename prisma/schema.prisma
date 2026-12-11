@@ -1326,10 +1326,15 @@ enum ProductManufactureStatus {
   REJECTED
 }
 
+enum ManufactureType {
+  BLENDING
+}
+
 model ProductManufacture {
   id                     String                   @id @default(uuid())
-  recipeId               String
-  recipe                 ProductRecipe            @relation(fields: [recipeId], references: [id], onDelete: Restrict)
+  recipeId               String?
+  recipe                 ProductRecipe?           @relation(fields: [recipeId], references: [id], onDelete: Restrict)
+  manufactureType        ManufactureType          @default(BLENDING)
   outputProductId        String
   outputProduct          Product                  @relation("ManufacturedOutputProduct", fields: [outputProductId], references: [id], onDelete: Restrict)
   branchId               String
@@ -1339,6 +1344,8 @@ model ProductManufacture {
   outputBatchNo          String
   outputQuantity         Decimal                  @db.Decimal(18, 3)
   outputUnit             ProductUnit
+  outputDensity          Decimal?                 @db.Decimal(10, 4)
+  overheadCost           Decimal                  @default(0) @db.Decimal(18, 2)
   totalManufacturingCost Decimal?                 @db.Decimal(18, 2)
   unitManufacturingCost  Decimal?                 @db.Decimal(18, 2)
   remarks                String?
@@ -1359,6 +1366,7 @@ model ProductManufacture {
   @@index([recipeId])
   @@index([branchId, status])
   @@index([outputProductId])
+  @@index([manufactureType])
 }
 
 model ProductManufactureConsumption {
@@ -1371,6 +1379,7 @@ model ProductManufactureConsumption {
   batch         InventoryBatch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
   quantity      Decimal            @db.Decimal(18, 3)
   unit          ProductUnit
+  density       Decimal?           @db.Decimal(10, 4)
   unitCost      Decimal            @db.Decimal(18, 2)
   totalCost     Decimal            @db.Decimal(18, 2)
   createdAt     DateTime           @default(now())

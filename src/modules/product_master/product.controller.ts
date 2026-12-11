@@ -9,15 +9,13 @@ export const createProduct = async (req: Request, res: Response, next: NextFunct
         const {
             name, sku, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
-            recipe
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
         } = req.body;
 
         const product = await ProductService.createProduct(actor, {
             name, sku, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
-            recipe
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
         });
 
         return res.status(201).json({
