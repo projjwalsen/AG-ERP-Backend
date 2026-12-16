@@ -27,6 +27,30 @@ export const createManufacture = async (req: Request, res: Response, next: NextF
     }
 };
 
+export const getManufacture = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        return res.json({
+            success: true,
+            message: "Manufacturing document retrieved successfully",
+            data: { manufacture: await ManufacturingService.getManufacture(actor(req), (req as any).params.manufactureId) }
+        });
+    } catch (e) {
+        next(e);
+    }
+};
+
+export const updateManufacture = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        return res.json({
+            success: true,
+            message: "Blending document updated successfully",
+            data: { manufacture: await ManufacturingService.updateManufacture(actor(req), (req as any).params.manufactureId, req.body) }
+        });
+    } catch (e) {
+        next(e);
+    }
+};
+
 export const listManufactures = async (req: Request, res: Response, next: NextFunction) => {
     try {
         return res.json({

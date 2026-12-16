@@ -50,10 +50,12 @@ const manufactureInclude = {
 
 const withConsumptionProductName = (manufacture: any) => ({
     ...manufacture,
+    outputQuantity: manufacture.outputQuantity != null ? roundQty(Number(manufacture.outputQuantity)) : manufacture.outputQuantity,
     consumptions: manufacture.consumptions?.map((row: any) => {
         const { product, batch, ...rest } = row;
         return {
             ...rest,
+            quantity: rest.quantity != null ? roundQty(Number(rest.quantity)) : rest.quantity,
             productName: product?.name || null,
             batchNo: batch?.batchNo || null,
             density: rest.density != null
@@ -92,7 +94,9 @@ export class ManufacturingService {
         let inputTotal = 0;
 
         for (const item of input.items) {
-            if (!item.productId || !item.batchId || !item.unit || !(Number(item.quantity) > 0)) {
+            // KG and LTR quantities are stored to 3 decimal places (10.254).
+            item.quantity = roundQty(Number(item.quantity));
+            if (!item.productId || !item.batchId || !item.unit || !(item.quantity > 0)) {
                 throw new ApiError("Each composition item needs productId, batchId, unit and a positive quantity", 400);
             }
             if (item.unit !== input.outputUnit) {
@@ -109,12 +113,14 @@ export class ManufacturingService {
                 throw new ApiError("Duplicate product+batch rows are not allowed; merge quantities into one row", 400);
             }
             batchKeys.add(key);
-            inputTotal += Number(item.quantity);
+            inputTotal += item.quantity;
         }
 
-        if (Math.abs(roundQty(inputTotal) - roundQty(Number(input.outputQuantity))) > QUANTITY_TOLERANCE) {
+        input.outputQuantity = roundQty(Number(input.outputQuantity));
+        const compositionTotal = roundQty(inputTotal);
+        if (Math.abs(compositionTotal - input.outputQuantity) > QUANTITY_TOLERANCE) {
             throw new ApiError(
-                `Output quantity (${input.outputQuantity}) must equal the sum of composition quantities (${roundQty(inputTotal)})`,
+                `Output quantity (${input.outputQuantity}) must equal the sum of composition quantities (${compositionTotal})`,
                 400
             );
         }
@@ -341,6 +347,80 @@ export class ManufacturingService {
             orderBy: { createdAt: "desc" }
         });
         return manufactures.map(withConsumptionProductName);
+    }
+
+    static async getManufacture(actor: any, manufactureId: string) {
+        this.actor(actor);
+        const manufacture = await prisma.productManufacture.findUnique({
+            where: { id: manufactureId },
+            include: {
+                outputProduct: true,
+                branch: { select: { id: true, name: true, code: true } },
+                consumptions: { include: consumptionInclude }
+            }
+        });
+        if (!manufacture) throw new ApiError("Manufacturing document not found", 404);
+        this.branch(actor, manufacture.branchId);
+        return withConsumptionProductName(manufacture);
+    }
+
+    static async updateManufacture(actor: any, manufactureId: string, input: BlendInput) {
+        this.actor(actor);
+        this.branch(actor, input.branchId);
+        this.validateBlendInput(input);
+
+        return prisma.$transaction(async tx => {
+            const existing = await tx.productManufacture.findUnique({
+                where: { id: manufactureId },
+                select: { id: true, status: true, branchId: true }
+            });
+            if (!existing) throw new ApiError("Manufacturing document not found", 404);
+            this.branch(actor, existing.branchId);
+            if (existing.status !== ProductManufactureStatus.DRAFT) {
+                throw new ApiError("Only draft manufacturing documents can be edited", 400);
+            }
+
+            const calculation = await this.resolveBlendCalculation(tx, input);
+            if (calculation.insufficient.length) {
+                throw new ApiError(
+                    `Insufficient stock: ${calculation.insufficient.map((item: any) =>
+                        `${item.productName} (${item.batchNo}) requires ${item.requiredQuantity} ${item.unit}, available ${item.availableQuantity} ${item.unit}`
+                    ).join("; ")}`,
+                    400
+                );
+            }
+
+            await tx.productManufactureConsumption.deleteMany({ where: { manufactureId } });
+
+            const manufacture = await tx.productManufacture.update({
+                where: { id: manufactureId },
+                data: {
+                    outputProductId: input.outputProductId,
+                    branchId: input.branchId,
+                    outputQuantity: calculation.outputQuantity,
+                    outputUnit: calculation.outputUnit,
+                    outputDensity: calculation.outputDensity,
+                    overheadCost: calculation.overheadCost,
+                    totalManufacturingCost: calculation.totalManufacturingCost,
+                    unitManufacturingCost: calculation.unitManufacturingCost,
+                    remarks: input.remarks?.trim() || null,
+                    consumptions: {
+                        create: calculation.allocations.map((allocation: any) => ({
+                            productId: allocation.productId,
+                            batchId: allocation.batchId,
+                            quantity: allocation.quantity,
+                            unit: allocation.unit,
+                            density: allocation.density,
+                            unitCost: allocation.unitCost,
+                            totalCost: allocation.totalCost
+                        }))
+                    }
+                },
+                include: manufactureInclude
+            });
+
+            return withConsumptionProductName(manufacture);
+        });
     }
 
     static async approveManufacture(actor: any, manufactureId: string) {

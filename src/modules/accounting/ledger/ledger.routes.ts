@@ -730,9 +730,19 @@ router.get("/:ledgerId", checkPermission("LEDGER:VIEW"), getLedgerById);
  *         enum:
  *           - ACCOUNTING_LEDGER
  *           - CASH
+ *           - BANK
  *           - GST
  *           - DEBTORS
  *           - CREDITORS
+ *         description: |
+ *           CASH returns the Trial Balance Cash book, including every CASH_PAYMENT and CASH_RECEIPT.
+ *           BANK returns Trial Balance Bank Accounts and Bank OD & CC.
+ *           With category=ACCOUNTING_LEDGER, pass type=CASH or type=BANK for the same books.
+ *     - in: query
+ *       name: type
+ *       schema:
+ *         type: string
+ *         enum: [CASH, BANK]
  *           
  *   responses:
  *     200:
