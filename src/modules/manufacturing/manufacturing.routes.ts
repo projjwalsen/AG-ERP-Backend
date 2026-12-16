@@ -35,7 +35,7 @@ router.use(authMiddleware);
  *                 type: number
  *                 format: double
  *                 description: Must equal the sum of composition quantities
- *                 example: 16
+ *                 example: 16.254
  *               outputUnit:
  *                 type: string
  *                 enum: [KG, LTR, MT, NOS]
@@ -62,7 +62,7 @@ router.use(authMiddleware);
  *                     quantity:
  *                       type: number
  *                       format: double
- *                       example: 10
+ *                       example: 10.254
  *                     unit:
  *                       type: string
  *                       enum: [KG, LTR, MT, NOS]
@@ -109,7 +109,7 @@ router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManuf
  *               outputQuantity:
  *                 type: number
  *                 format: double
- *                 example: 16
+ *                 example: 16.254
  *               outputUnit:
  *                 type: string
  *                 enum: [KG, LTR, MT, NOS]
@@ -176,6 +176,97 @@ router.post(
  *         description: Manufacturing documents retrieved successfully
  */
 router.get("/manufactures", checkPermission("PRODUCT:VIEW"), controller.listManufactures);
+
+/**
+ * @openapi
+ * /api/manufacturing/manufactures/{manufactureId}:
+ *   get:
+ *     tags: [Manufacturing]
+ *     summary: Get a blending document
+ *     description: Returns the draft or processed blending document with composition lines, density, costs and output product.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: manufactureId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Manufacturing document retrieved successfully
+ *       404:
+ *         description: Manufacturing document not found
+ *   patch:
+ *     tags: [Manufacturing]
+ *     summary: Edit a draft blending composition
+ *     description: >
+ *       Replaces composition lines and recalculates output quantity, density and cost.
+ *       Only DRAFT documents can be edited. Approved documents have already moved stock.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: manufactureId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [branchId, outputProductId, outputQuantity, outputUnit, items]
+ *             properties:
+ *               branchId:
+ *                 type: string
+ *               outputProductId:
+ *                 type: string
+ *               outputQuantity:
+ *                 type: number
+ *                 format: double
+ *               outputUnit:
+ *                 type: string
+ *                 enum: [KG, LTR, MT, NOS]
+ *               overheadCost:
+ *                 type: number
+ *                 format: double
+ *               remarks:
+ *                 type: string
+ *               items:
+ *                 type: array
+ *                 minItems: 1
+ *                 items:
+ *                   type: object
+ *                   required: [productId, batchId, quantity, unit]
+ *                   properties:
+ *                     productId:
+ *                       type: string
+ *                     batchId:
+ *                       type: string
+ *                     quantity:
+ *                       type: number
+ *                     unit:
+ *                       type: string
+ *                       enum: [KG, LTR, MT, NOS]
+ *                     density:
+ *                       type: number
+ *     responses:
+ *       200:
+ *         description: Blending document updated
+ *       400:
+ *         description: Document is not a draft, stock is insufficient, or composition is invalid
+ *       404:
+ *         description: Manufacturing document not found
+ */
+router.get("/manufactures/:manufactureId", checkPermission("PRODUCT:VIEW"), controller.getManufacture);
+router.patch(
+    "/manufactures/:manufactureId",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "UPDATE", entityType: "Manufacture", entityLabel: "Blending" }),
+    controller.updateManufacture
+);
 
 /**
  * @openapi
