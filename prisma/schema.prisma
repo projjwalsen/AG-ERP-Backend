@@ -54,6 +54,8 @@ model User {
   recipesApproved          ProductRecipe[]      @relation("RecipeApprovedBy")
   manufacturesCreated      ProductManufacture[] @relation("ManufactureCreatedBy")
   manufacturesApproved     ProductManufacture[] @relation("ManufactureApprovedBy")
+  distillationsCreated     Distillation[]       @relation("DistillationCreatedBy")
+  distillationsApproved    Distillation[]       @relation("DistillationApprovedBy")
   purchaseOrders           PurchaseOrder[]      @relation("PurchaseOrderCreatedBy")
   purchaseOrdersApproved   PurchaseOrder[]      @relation("PurchaseOrderApprovedBy")
   salesOrders              SalesOrder[]         @relation("SalesOrderCreatedBy")
@@ -107,6 +109,7 @@ model Branch {
   journals             Journal[]
   debitCreditNotes     DebitCreditNote[]
   productManufactures  ProductManufacture[]
+  distillations        Distillation[]
   purchaseOrders       PurchaseOrder[]
   salesOrders          SalesOrder[]
   accessLogs           AccessLog[]
@@ -392,6 +395,9 @@ model Product {
   recipeItems               ProductRecipeItem[]
   manufactures              ProductManufacture[]            @relation("ManufacturedOutputProduct")
   manufacturingConsumptions ProductManufactureConsumption[]
+  distillationOutputs       Distillation[]                  @relation("DistillationOutputProduct")
+  distillationInputs        DistillationInput[]
+  distillationWastages      DistillationWastage[]
   purchaseOrderItems        PurchaseOrderItem[]
   salesOrderItems           SalesOrderItem[]
 
@@ -551,6 +557,9 @@ model InventoryBatch {
   productLedgerEntries    ProductLedgerEntry[]
   manufactureOutputs      ProductManufacture[]            @relation("ManufactureOutputBatch")
   manufactureConsumptions ProductManufactureConsumption[]
+  distillationOutputs     Distillation[]                  @relation("DistillationOutputBatch")
+  distillationInputs      DistillationInput[]
+  distillationWastages    DistillationWastage[]
 
   @@unique([branchId, productId, batchNo])
   @@index([branchId])
@@ -610,6 +619,17 @@ model Purchase {
   roundOffAmount Decimal @default(0.00) @db.Decimal(18, 2)
 
   grandTotal Decimal @default(0.00) @db.Decimal(18, 2)
+
+  isTdsApplicable Boolean?
+  tdsPercent      Decimal? @db.Decimal(5, 2)
+  tdsAmount       Decimal? @db.Decimal(18, 2)
+  tdsCategoryId   String?
+  tdsCategory     JournalCategory? @relation("PurchaseTdsCategory", fields: [tdsCategoryId], references: [id], onDelete: SetNull)
+  isTcsApplicable Boolean?
+  tcsPercent      Decimal? @db.Decimal(5, 2)
+  tcsAmount       Decimal? @db.Decimal(18, 2)
+  tcsCategoryId   String?
+  tcsCategory     JournalCategory? @relation("PurchaseTcsCategory", fields: [tcsCategoryId], references: [id], onDelete: SetNull)
 
   /**
    * ---------------- Status ----------------
@@ -781,7 +801,16 @@ model Sale {
   voucherType    VoucherType?
   otherReference String?
   roundOffAmount Decimal      @default(0.00) @db.Decimal(18, 2)
+  isTdsApplicable Boolean?
+  tdsPercent      Decimal?    @db.Decimal(5, 2)
+  tdsAmount       Decimal?    @db.Decimal(18, 2)
+  tdsCategoryId   String?
+  tdsCategory     JournalCategory? @relation("SaleTdsCategory", fields: [tdsCategoryId], references: [id], onDelete: SetNull)
+  isTcsApplicable Boolean?
+  tcsPercent      Decimal?    @db.Decimal(5, 2)
   tcsAmount      Decimal      @default(0.00) @db.Decimal(18, 2)
+  tcsCategoryId   String?
+  tcsCategory     JournalCategory? @relation("SaleTcsCategory", fields: [tcsCategoryId], references: [id], onDelete: SetNull)
 
   voucherNo String?
 
@@ -1388,6 +1417,98 @@ model ProductManufactureConsumption {
   @@index([productId, batchId])
 }
 
+enum DistillationStatus {
+  PROCESSING
+  AWAITING_APPROVAL
+  TERMINATED
+  APPROVED
+  REJECTED
+}
+
+model Distillation {
+  id                String             @id @default(uuid())
+  branchId          String
+  branch            Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  outputProductName String
+  processingMinutes Int
+  startedAt         DateTime           @default(now())
+  endsAt            DateTime
+  status            DistillationStatus @default(PROCESSING)
+
+  outputProductId String?
+  outputProduct   Product?        @relation("DistillationOutputProduct", fields: [outputProductId], references: [id], onDelete: SetNull)
+  outputBatchId   String?
+  outputBatch     InventoryBatch? @relation("DistillationOutputBatch", fields: [outputBatchId], references: [id], onDelete: SetNull)
+  outputBatchNo   String?
+  outputQuantity  Decimal?        @db.Decimal(18, 3)
+  outputUnit      ProductUnit     @default(KG)
+  outputDensity   Decimal?        @db.Decimal(10, 4)
+  basePrice       Decimal?        @db.Decimal(18, 10)
+  remarks         String?
+
+  createdById  String
+  createdBy    User      @relation("DistillationCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedById String?
+  approvedBy   User?     @relation("DistillationApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt   DateTime?
+
+  inputs     DistillationInput[]
+  wastages   DistillationWastage[]
+  overheads  DistillationOverhead[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([branchId, status])
+  @@index([endsAt])
+}
+
+model DistillationInput {
+  id             String         @id @default(uuid())
+  distillationId String
+  distillation   Distillation   @relation(fields: [distillationId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batchId        String
+  batch          InventoryBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  quantity       Decimal        @db.Decimal(18, 3)
+  unit           ProductUnit
+  unitCost       Decimal        @db.Decimal(18, 2)
+  totalCost      Decimal        @db.Decimal(18, 2)
+  createdAt      DateTime       @default(now())
+
+  @@index([distillationId])
+  @@index([productId, batchId])
+}
+
+model DistillationWastage {
+  id             String          @id @default(uuid())
+  distillationId String
+  distillation   Distillation    @relation(fields: [distillationId], references: [id], onDelete: Cascade)
+  productId      String?
+  product        Product?        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batchId        String?
+  batch          InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  isNewProduct   Boolean         @default(false)
+  newProductName String?
+  newProductSku  String?
+  quantity       Decimal         @db.Decimal(18, 3)
+  unit           ProductUnit     @default(KG)
+  createdAt      DateTime        @default(now())
+
+  @@index([distillationId])
+}
+
+model DistillationOverhead {
+  id             String       @id @default(uuid())
+  distillationId String
+  distillation   Distillation @relation(fields: [distillationId], references: [id], onDelete: Cascade)
+  description    String
+  cost           Decimal      @db.Decimal(18, 2)
+  createdAt      DateTime     @default(now())
+
+  @@index([distillationId])
+}
+
 enum EntryType {
   DEBIT
   CREDIT
@@ -1547,6 +1668,13 @@ enum JournalHeadType {
   BOTH
 }
 
+enum JournalGroupType {
+  ASSET
+  LIABILITY
+  EXPENSES
+  INCOME
+}
+
 enum JournalHeadKind {
   PARENT
   SUBHEAD
@@ -1561,9 +1689,17 @@ model JournalCategory {
   id            String       @id @default(uuid())
     name          String
   isActive      Boolean      @default(true)
+  isTdsApplicable Boolean?
+  isTcsApplicable Boolean?
   journalHeadId String?
   journalHead   JournalHead? @relation(fields: [journalHeadId], references: [id], onDelete: SetNull)
   journals      Journal[]
+  purchaseTdsLinks Purchase[] @relation("PurchaseTdsCategory")
+  purchaseTcsLinks Purchase[] @relation("PurchaseTcsCategory")
+  saleTdsLinks     Sale[]     @relation("SaleTdsCategory")
+  saleTcsLinks     Sale[]     @relation("SaleTcsCategory")
+  journalTdsLinks  Journal[]  @relation("JournalTdsCategory")
+  journalTcsLinks  Journal[]  @relation("JournalTcsCategory")
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -1587,6 +1723,9 @@ model JournalHead {
   // New heads use headType; journal direction is stored on Journal.direction.
   type JournalHeadType?
 
+  // Optional classification for primary (PARENT) groups.
+  groupType JournalGroupType?
+
   ledgerId String
 
   ledger Ledger @relation(fields: [ledgerId], references: [id])
@@ -1601,6 +1740,7 @@ model JournalHead {
   categories JournalCategory[]
 
   @@index([parentId])
+  @@index([groupType])
 }
 
 model Journal {
@@ -1633,6 +1773,17 @@ model Journal {
   cgstAmount Decimal? @db.Decimal(18, 2)
   sgstAmount Decimal? @db.Decimal(18, 2)
   igstAmount Decimal? @db.Decimal(18, 2)
+
+  isTdsApplicable Boolean?
+  tdsPercent      Decimal? @db.Decimal(5, 2)
+  tdsAmount       Decimal? @db.Decimal(18, 2)
+  tdsCategoryId   String?
+  tdsCategory     JournalCategory? @relation("JournalTdsCategory", fields: [tdsCategoryId], references: [id], onDelete: SetNull)
+  isTcsApplicable Boolean?
+  tcsPercent      Decimal? @db.Decimal(5, 2)
+  tcsAmount       Decimal? @db.Decimal(18, 2)
+  tcsCategoryId   String?
+  tcsCategory     JournalCategory? @relation("JournalTcsCategory", fields: [tcsCategoryId], references: [id], onDelete: SetNull)
 
   paymentMode PaymentMode
 

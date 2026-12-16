@@ -81,6 +81,26 @@ export const listJournalCategories = async (
     }
 };
 
+export const listTaxCategories = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const kind = String(req.query.kind || "").toUpperCase();
+        if (kind !== "TDS" && kind !== "TCS") {
+            return res.status(400).json({
+                success: false,
+                message: "Query kind must be TDS or TCS."
+            });
+        }
+        const categories = await JournalService.listTaxCategories(kind as "TDS" | "TCS");
+        return res.status(200).json({ success: true, data: { categories } });
+    } catch (error) {
+        next(error);
+    }
+};
+
 /** ---------------- JOURNAL HEAD ---------------- */
 
 export const createJournalHead = async (
@@ -96,6 +116,7 @@ export const createJournalHead = async (
         const {
             name,
             type,
+            groupType,
             headType,
             parentId,
         } = req.body;
@@ -106,6 +127,7 @@ export const createJournalHead = async (
                 {
                     name,
                     type,
+                    groupType,
                     headType,
                     parentId
                 }
@@ -143,6 +165,7 @@ export const updateJournalHead = async (
         const {
             name,
             type,
+            groupType,
             headType,
             parentId,
             isActive
@@ -156,6 +179,7 @@ export const updateJournalHead = async (
                 {
                     name,
                     type,
+                    groupType,
                     headType,
                     parentId,
                     isActive
@@ -314,7 +338,15 @@ export const createJournal = async (
             paymentMode,
             paymentThrough,
             remarks,
-            journalDate
+            journalDate,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId
         } = req.body;
 
         const journal =
@@ -336,7 +368,15 @@ export const createJournal = async (
                     paymentMode,
                     paymentThrough,
                     remarks,
-                    journalDate
+                    journalDate,
+                    isTdsApplicable,
+                    tdsPercent,
+                    tdsAmount,
+                    tdsCategoryId,
+                    isTcsApplicable,
+                    tcsPercent,
+                    tcsAmount,
+                    tcsCategoryId
                 }
             );
 
@@ -385,7 +425,13 @@ export const updateJournal = async (
             paymentMode,
             paymentThrough,
             remarks,
-            journalDate
+            journalDate,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount
         } = req.body;
 
         const journal =
@@ -393,6 +439,12 @@ export const updateJournal = async (
                 actor,
                 journalId,
                 {
+                    isTdsApplicable,
+                    tdsPercent,
+                    tdsAmount,
+                    isTcsApplicable,
+                    tcsPercent,
+                    tcsAmount,
                     branchId,
                     agencyId,
                     journalHeadId,

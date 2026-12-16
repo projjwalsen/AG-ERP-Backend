@@ -1,8 +1,14 @@
+export type JournalGroupTypeValue = "ASSET" | "LIABILITY" | "EXPENSES" | "INCOME";
+
 export interface CreateJournalHeadDto {
 
     name: string;
 
-    type: "INWARD" | "OUTWARD" | "BOTH";
+    /** Legacy direction; optional for new Group creation. */
+    type?: "INWARD" | "OUTWARD" | "BOTH" | null;
+
+    /** Primary-group classification (ASSET / LIABILITY / EXPENSES / INCOME). */
+    groupType?: JournalGroupTypeValue | null;
 
     headType?: "PARENT" | "SUBHEAD";
 
@@ -16,19 +22,25 @@ export interface CreateJournalCategoryDto {
     name: string;
     isActive?: boolean;
     journalHeadId?: string | null;
+    isTdsApplicable?: boolean | null;
+    isTcsApplicable?: boolean | null;
 }
 
 export interface UpdateJournalCategoryDto {
     name?: string;
     isActive?: boolean;
     journalHeadId?: string | null;
+    isTdsApplicable?: boolean | null;
+    isTcsApplicable?: boolean | null;
 }
 
 export interface UpdateJournalHeadDto {
 
     name?: string;
 
-    type?: "INWARD" | "OUTWARD" | "BOTH";
+    type?: "INWARD" | "OUTWARD" | "BOTH" | null;
+
+    groupType?: JournalGroupTypeValue | null;
 
     headType?: "PARENT" | "SUBHEAD";
 
@@ -41,6 +53,7 @@ export interface UpdateJournalHeadDto {
 import {
     EntryType,
     JournalDirection,
+    JournalGroupType,
     JournalHeadType,
     JournalStatus,
     LedgerNature,
@@ -49,6 +62,22 @@ import {
     PaymentType,
     VoucherType
 } from "@prisma/client";
+
+const GROUP_TYPE_LEDGER_CODE: Record<JournalGroupTypeValue, string> = {
+    ASSET: "ASSETS",
+    LIABILITY: "LIABILITIES",
+    EXPENSES: "EXPENSES",
+    INCOME: "INCOME"
+};
+
+const parseOptionalBoolean = (value: unknown): boolean | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    if (typeof value === "boolean") return value;
+    if (value === "true" || value === "YES" || value === "yes") return true;
+    if (value === "false" || value === "NO" || value === "no") return false;
+    return Boolean(value);
+};
 
 export interface CreateJournalDto {
 
@@ -85,6 +114,18 @@ export interface CreateJournalDto {
 
     journalDate?: Date;
 
+    isTdsApplicable?: boolean | null;
+    tdsPercent?: number | null;
+    tdsAmount?: number | null;
+    tdsCategoryId?: string | null;
+    isTcsApplicable?: boolean | null;
+    tcsPercent?: number | null;
+    tcsAmount?: number | null;
+    tcsCategoryId?: string | null;
+
+    /** Internal: skip auto TDS/TCS companion journals. */
+    skipTaxCompanions?: boolean;
+
 }
 
 export interface UpdateJournalDto {
@@ -117,11 +158,27 @@ export interface UpdateJournalDto {
 
     journalDate?: Date;
 
+    isTdsApplicable?: boolean | null;
+    tdsPercent?: number | null;
+    tdsAmount?: number | null;
+    tdsCategoryId?: string | null;
+    isTcsApplicable?: boolean | null;
+    tcsPercent?: number | null;
+    tcsAmount?: number | null;
+    tcsCategoryId?: string | null;
+
 }
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+
+const taxHeadNameMatches = (name: string, kind: "TDS" | "TCS") => {
+    const normalized = String(name || "").toUpperCase();
+    return kind === "TDS"
+        ? /\bTDS\b/.test(normalized)
+        : /\bTCS\b/.test(normalized);
+};
 
 export class JournalService {
 
@@ -214,11 +271,23 @@ export class JournalService {
 
         const headType = dto.headType ?? "PARENT";
         const parentId = dto.parentId ?? null;
-        const type = dto.type;
+        const type = dto.type ?? null;
+        const groupType =
+            headType === "PARENT" ? (dto.groupType ?? null) : null;
 
-        if (!type || !["INWARD", "OUTWARD", "BOTH"].includes(type)) {
+        if (type && !["INWARD", "OUTWARD", "BOTH"].includes(type)) {
             throw new ApiError(
-                "Journal head type is required (INWARD, OUTWARD, or BOTH).",
+                "Journal head type must be INWARD, OUTWARD, or BOTH when provided.",
+                400
+            );
+        }
+
+        if (
+            groupType &&
+            !["ASSET", "LIABILITY", "EXPENSES", "INCOME"].includes(groupType)
+        ) {
+            throw new ApiError(
+                "groupType must be ASSET, LIABILITY, EXPENSES, or INCOME when provided.",
                 400
             );
         }
@@ -282,6 +351,14 @@ export class JournalService {
             }
         });
 
+        const resolvedGroupCode =
+            dto.groupCode ??
+            (groupType
+                ? GROUP_TYPE_LEDGER_CODE[groupType]
+                : type === "INWARD" || type === "BOTH"
+                    ? "INDIRECT_INCOME"
+                    : "INDIRECT_EXPENSE");
+
         const ledger = existingLedger ||
             await LedgerService.createLedgerMaster(actor, {
 
@@ -289,11 +366,7 @@ export class JournalService {
 
                 category: LedgerType.JOURNAL,
 
-                groupCode:
-                    dto.groupCode ??
-                    (type === "INWARD" || type === "BOTH"
-                        ? "INDIRECT_INCOME"
-                        : "INDIRECT_EXPENSE")
+                groupCode: resolvedGroupCode
 
             });
 
@@ -305,7 +378,8 @@ export class JournalService {
 
                 headType,
                 parentId,
-                type,
+                type: type as JournalHeadType | null,
+                groupType: groupType as JournalGroupType | null,
 
                 ledgerId: ledger.id
 
@@ -403,10 +477,22 @@ export class JournalService {
 
         if (
             dto.type !== undefined &&
+            dto.type !== null &&
             !["INWARD", "OUTWARD", "BOTH"].includes(dto.type)
         ) {
             throw new ApiError(
                 "Journal head type must be INWARD, OUTWARD, or BOTH.",
+                400
+            );
+        }
+
+        if (
+            dto.groupType !== undefined &&
+            dto.groupType !== null &&
+            !["ASSET", "LIABILITY", "EXPENSES", "INCOME"].includes(dto.groupType)
+        ) {
+            throw new ApiError(
+                "groupType must be ASSET, LIABILITY, EXPENSES, or INCOME when provided.",
                 400
             );
         }
@@ -431,11 +517,21 @@ export class JournalService {
             }
         }
 
+        const nextGroupType =
+            nextHeadType === "SUBHEAD"
+                ? null
+                : dto.groupType !== undefined
+                    ? dto.groupType
+                    : undefined;
+
         return prisma.journalHead.update({
             where: { id },
             data: {
                 name: dto.name,
                 type: dto.type,
+                ...(nextGroupType !== undefined
+                    ? { groupType: nextGroupType as JournalGroupType | null }
+                    : {}),
                 headType: nextHeadType,
                 parentId: nextParentId,
                 isActive: dto.isActive
@@ -650,7 +746,9 @@ export class JournalService {
             data: {
                 name,
                 isActive: dto.isActive ?? true,
-                journalHeadId: dto.journalHeadId ?? null
+                journalHeadId: dto.journalHeadId ?? null,
+                isTdsApplicable: parseOptionalBoolean(dto.isTdsApplicable) ?? null,
+                isTcsApplicable: parseOptionalBoolean(dto.isTcsApplicable) ?? null
             },
             include: { journalHead: { include: { parent: true } } }
         });
@@ -685,6 +783,9 @@ export class JournalService {
             // Categories may link to either a PARENT (main head) or a SUBHEAD.
         }
 
+        const isTdsApplicable = parseOptionalBoolean(dto.isTdsApplicable);
+        const isTcsApplicable = parseOptionalBoolean(dto.isTcsApplicable);
+
         return prisma.journalCategory.update({
             where: { id },
             data: {
@@ -692,6 +793,12 @@ export class JournalService {
                 ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
                 ...(dto.journalHeadId !== undefined
                     ? { journalHeadId: dto.journalHeadId }
+                    : {}),
+                ...(isTdsApplicable !== undefined
+                    ? { isTdsApplicable }
+                    : {}),
+                ...(isTcsApplicable !== undefined
+                    ? { isTcsApplicable }
                     : {})
             },
             include: { journalHead: { include: { parent: true } } }
@@ -715,6 +822,95 @@ export class JournalService {
             },
             include: { journalHead: { include: { parent: true } } },
             orderBy: { name: "asc" }
+        });
+    }
+
+    /**
+     * Ledgers (journal categories) linked to TDS or TCS journal subheads.
+     * Matches subheads whose name contains TDS/TCS, or whose parent name does.
+     */
+    static async listTaxCategories(kind: "TDS" | "TCS") {
+        const heads = await prisma.journalHead.findMany({
+            where: { isActive: true },
+            include: { parent: true },
+            orderBy: { name: "asc" }
+        });
+
+        const matchingHeadIds = heads
+            .filter((head) => {
+                const selfMatch = taxHeadNameMatches(head.name, kind);
+                const parentMatch = head.parent
+                    ? taxHeadNameMatches(head.parent.name, kind)
+                    : false;
+                return selfMatch || parentMatch;
+            })
+            .map((head) => head.id);
+
+        if (matchingHeadIds.length === 0) return [];
+
+        return prisma.journalCategory.findMany({
+            where: {
+                isActive: true,
+                journalHeadId: { in: matchingHeadIds }
+            },
+            include: { journalHead: { include: { parent: true } } },
+            orderBy: { name: "asc" }
+        });
+    }
+
+    /**
+     * Creates a companion journal for TDS/TCS against the selected ledger/category.
+     * Naming: "TDS for {reference}" / "TCS for {reference}".
+     */
+    static async createTaxCompanionJournal(
+        actor: any,
+        params: {
+            kind: "TDS" | "TCS";
+            categoryId: string;
+            amount: number;
+            branchId: string;
+            agencyId?: string | null;
+            referenceLabel: string;
+            paymentMode?: PaymentMode;
+            paymentThrough?: PaymentType;
+            journalDate?: Date;
+        }
+    ) {
+        if (!(params.amount > 0)) {
+            throw new ApiError(`${params.kind} amount must be greater than zero.`, 400);
+        }
+
+        const category = await prisma.journalCategory.findUnique({
+            where: { id: params.categoryId },
+            include: { journalHead: true }
+        });
+        if (!category || !category.isActive) {
+            throw new ApiError(`${params.kind} ledger/category not found.`, 404);
+        }
+        if (!category.journalHeadId) {
+            throw new ApiError(
+                `${params.kind} ledger must be linked to a journal group/subhead.`,
+                400
+            );
+        }
+
+        const remarks = `${params.kind} for ${params.referenceLabel}`.slice(0, 500);
+
+        return this.createJournal(actor, {
+            branchId: params.branchId,
+            agencyId: params.agencyId ?? undefined,
+            journalHeadId: category.journalHeadId,
+            categoryId: category.id,
+            amount: params.amount,
+            paymentMode: params.paymentMode ?? PaymentMode.OFFLINE,
+            paymentThrough: params.paymentThrough ?? PaymentType.CASH,
+            direction:
+                params.kind === "TDS"
+                    ? JournalDirection.OUTWARD
+                    : JournalDirection.INWARD,
+            remarks,
+            journalDate: params.journalDate,
+            skipTaxCompanions: true
         });
     }
 
@@ -826,24 +1022,7 @@ export class JournalService {
                     ? JournalDirection.OUTWARD
                     : undefined);
 
-        if (!direction) {
-            throw new ApiError(
-                "direction is required (INWARD or OUTWARD).",
-                400
-            );
-        }
-
-        // INWARD vouchers may use INWARD or BOTH heads; OUTWARD may use OUTWARD or BOTH.
-        if (
-            !journalHead.type ||
-            (journalHead.type !== JournalHeadType.BOTH &&
-                journalHead.type !== direction)
-        ) {
-            throw new ApiError(
-                `Selected journal head type (${journalHead.type ?? "unset"}) is not valid for ${direction} vouchers. Use a ${direction} or BOTH head.`,
-                400
-            );
-        }
+        // Direction is chosen on the voucher and is not restricted by head type.
 
         if (dto.agencyId && !agency) {
             throw new ApiError("Agency not found.", 404);
@@ -858,7 +1037,19 @@ export class JournalService {
             );
         }
 
-        return prisma.journal.create({
+        const isTdsApplicable = parseOptionalBoolean(dto.isTdsApplicable) ?? null;
+        const isTcsApplicable = parseOptionalBoolean(dto.isTcsApplicable) ?? null;
+        const tdsCategoryId = isTdsApplicable ? (dto.tdsCategoryId ?? null) : null;
+        const tcsCategoryId = isTcsApplicable ? (dto.tcsCategoryId ?? null) : null;
+
+        if (isTdsApplicable && !dto.skipTaxCompanions && !tdsCategoryId) {
+            throw new ApiError("Select a TDS ledger when TDS is applicable.", 400);
+        }
+        if (isTcsApplicable && !dto.skipTaxCompanions && !tcsCategoryId) {
+            throw new ApiError("Select a TCS ledger when TCS is applicable.", 400);
+        }
+
+        const journal = await prisma.journal.create({
 
             data: {
 
@@ -892,7 +1083,7 @@ export class JournalService {
                 amount:
                     dto.amount,
 
-                direction,
+                direction: direction ?? null,
 
                 cgstAmount:
                     dto.cgstAmount ?? null,
@@ -902,6 +1093,15 @@ export class JournalService {
 
                 igstAmount:
                     dto.igstAmount ?? null,
+
+                isTdsApplicable,
+                tdsPercent: isTdsApplicable ? (dto.tdsPercent ?? null) : null,
+                tdsAmount: isTdsApplicable ? (dto.tdsAmount ?? null) : null,
+                tdsCategoryId,
+                isTcsApplicable,
+                tcsPercent: isTcsApplicable ? (dto.tcsPercent ?? null) : null,
+                tcsAmount: isTcsApplicable ? (dto.tcsAmount ?? null) : null,
+                tcsCategoryId,
 
                 remarks:
                     dto.remarks,
@@ -941,6 +1141,41 @@ export class JournalService {
             }
 
         });
+
+        if (!dto.skipTaxCompanions) {
+            const referenceLabel =
+                (dto.remarks?.trim() || journalHead.name || "Journal").slice(0, 200);
+
+            if (isTdsApplicable && tdsCategoryId && Number(dto.tdsAmount) > 0) {
+                await this.createTaxCompanionJournal(actor, {
+                    kind: "TDS",
+                    categoryId: tdsCategoryId,
+                    amount: Number(dto.tdsAmount),
+                    branchId: dto.branchId,
+                    agencyId: dto.agencyId,
+                    referenceLabel,
+                    paymentMode: dto.paymentMode,
+                    paymentThrough: dto.paymentThrough,
+                    journalDate: dto.journalDate
+                });
+            }
+
+            if (isTcsApplicable && tcsCategoryId && Number(dto.tcsAmount) > 0) {
+                await this.createTaxCompanionJournal(actor, {
+                    kind: "TCS",
+                    categoryId: tcsCategoryId,
+                    amount: Number(dto.tcsAmount),
+                    branchId: dto.branchId,
+                    agencyId: dto.agencyId,
+                    referenceLabel,
+                    paymentMode: dto.paymentMode,
+                    paymentThrough: dto.paymentThrough,
+                    journalDate: dto.journalDate
+                });
+            }
+        }
+
+        return journal;
 
     }
 
@@ -1097,24 +1332,6 @@ export class JournalService {
                     ? JournalDirection.OUTWARD
                     : undefined);
 
-        if (!direction) {
-            throw new ApiError(
-                "direction is required (INWARD or OUTWARD).",
-                400
-            );
-        }
-
-        if (
-            !journalHead.type ||
-            (journalHead.type !== JournalHeadType.BOTH &&
-                journalHead.type !== direction)
-        ) {
-            throw new ApiError(
-                `Selected journal head type (${journalHead.type ?? "unset"}) is not valid for ${direction} vouchers. Use a ${direction} or BOTH head.`,
-                400
-            );
-        }
-
         if (
             dto.amount !== undefined &&
             dto.amount <= 0
@@ -1129,6 +1346,9 @@ export class JournalService {
             );
 
         }
+
+        const isTdsApplicable = parseOptionalBoolean(dto.isTdsApplicable);
+        const isTcsApplicable = parseOptionalBoolean(dto.isTcsApplicable);
 
         return prisma.journal.update({
 
@@ -1161,7 +1381,7 @@ export class JournalService {
                 amount:
                     dto.amount,
 
-                direction,
+                direction: direction ?? null,
 
                 cgstAmount:
                     dto.cgstAmount,
@@ -1171,6 +1391,21 @@ export class JournalService {
 
                 igstAmount:
                     dto.igstAmount,
+
+                ...(isTdsApplicable !== undefined
+                    ? {
+                        isTdsApplicable,
+                        tdsPercent: isTdsApplicable ? (dto.tdsPercent ?? null) : null,
+                        tdsAmount: isTdsApplicable ? (dto.tdsAmount ?? null) : null
+                    }
+                    : {}),
+                ...(isTcsApplicable !== undefined
+                    ? {
+                        isTcsApplicable,
+                        tcsPercent: isTcsApplicable ? (dto.tcsPercent ?? null) : null,
+                        tcsAmount: isTcsApplicable ? (dto.tcsAmount ?? null) : null
+                    }
+                    : {}),
 
                 remarks:
                     dto.remarks,

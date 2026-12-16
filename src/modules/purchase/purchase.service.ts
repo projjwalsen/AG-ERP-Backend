@@ -6,6 +6,7 @@ import { InventoryService } from "../inventory/inventory.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { TransactionService } from "../transaction/transac.service";
+import { JournalService } from "../journal/journal.service";
 import { buildPurchaseNarration } from "../../core/utils/narration";
 import {
     attachmentPublicMeta,
@@ -133,6 +134,14 @@ type createPurchasePayload = {
     totalIGSTAmount?: number;
     totalGSTAmount?: number;
     grandTotal?: number;
+    isTdsApplicable?: boolean | null;
+    tdsPercent?: number | null;
+    tdsAmount?: number | null;
+    tdsCategoryId?: string | null;
+    isTcsApplicable?: boolean | null;
+    tcsPercent?: number | null;
+    tcsAmount?: number | null;
+    tcsCategoryId?: string | null;
     transport?: PurchaseTransportPayload;
 
     items: PurchaseItemPayload[];
@@ -608,6 +617,15 @@ export class PurchaseService {
 
                 grandTotal,
 
+                isTdsApplicable: payload.isTdsApplicable ?? null,
+                tdsPercent: payload.isTdsApplicable ? (payload.tdsPercent ?? null) : null,
+                tdsAmount: payload.isTdsApplicable ? (payload.tdsAmount ?? null) : null,
+                tdsCategoryId: payload.isTdsApplicable ? (payload.tdsCategoryId ?? null) : null,
+                isTcsApplicable: payload.isTcsApplicable ?? null,
+                tcsPercent: payload.isTcsApplicable ? (payload.tcsPercent ?? null) : null,
+                tcsAmount: payload.isTcsApplicable ? (payload.tcsAmount ?? null) : null,
+                tcsCategoryId: payload.isTcsApplicable ? (payload.tcsCategoryId ?? null) : null,
+
                 createdById:actor.id,
                 createdAt:
                     payload.voucherDate
@@ -666,47 +684,52 @@ export class PurchaseService {
         const existingRemarks =
             purchase.remarks?.trim();
 
-        if (existingRemarks) {
-            return purchase;
-        }
+        let finalPurchase = purchase;
 
-
-        const narration =
-            buildPurchaseNarration(
-                purchase
-            );
-
-
-        const updatedPurchase =
-            await prisma.purchase.update({
-
-                where: {
-                    id: purchase.id
-                },
-
-                data: {
-                    remarks:
-                        narration
-                },
-
+        if (!existingRemarks) {
+            const narration = buildPurchaseNarration(purchase);
+            finalPurchase = await prisma.purchase.update({
+                where: { id: purchase.id },
+                data: { remarks: narration },
                 include: {
-
                     agency: true,
-
                     branch: true,
-
                     transport: true,
-
-                    items: {
-                        include: {
-                            product: true
-                        }
-                    }
+                    items: { include: { product: true } }
                 }
             });
+        }
 
+        await this.createTaxCompanionJournals(actor, finalPurchase, payload);
+        return finalPurchase;
+    }
 
-        return updatedPurchase;
+    private static async createTaxCompanionJournals(
+        actor: any,
+        purchase: { id: string; invoiceNo: string; branchId: string; agencyId: string },
+        payload: createPurchasePayload
+    ) {
+        const referenceLabel = purchase.invoiceNo;
+        if (payload.isTdsApplicable && payload.tdsCategoryId && Number(payload.tdsAmount) > 0) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TDS",
+                categoryId: payload.tdsCategoryId,
+                amount: Number(payload.tdsAmount),
+                branchId: purchase.branchId,
+                agencyId: purchase.agencyId,
+                referenceLabel
+            });
+        }
+        if (payload.isTcsApplicable && payload.tcsCategoryId && Number(payload.tcsAmount) > 0) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TCS",
+                categoryId: payload.tcsCategoryId,
+                amount: Number(payload.tcsAmount),
+                branchId: purchase.branchId,
+                agencyId: purchase.agencyId,
+                referenceLabel
+            });
+        }
     }
 
     static async getAllPurchases(

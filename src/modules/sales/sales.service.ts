@@ -9,6 +9,7 @@ import { randomUUID } from "crypto";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { TransactionService } from "../transaction/transac.service";
+import { JournalService } from "../journal/journal.service";
 import { buildSaleNarration } from "../../core/utils/narration";
 import {
     attachmentPublicMeta,
@@ -137,7 +138,14 @@ type CreateSalesPayload = {
     transport?: SaleTransportPayload;
     bankAccountId?: string;
     roundOffAmount?:number;
+    isTdsApplicable?: boolean | null;
+    tdsPercent?: number | null;
+    tdsAmount?: number | null;
+    tdsCategoryId?: string | null;
+    isTcsApplicable?: boolean | null;
+    tcsPercent?: number | null;
     tcsAmount?: number;
+    tcsCategoryId?: string | null;
     voucherDate?: string;
     approvedAt?: string;
 
@@ -950,8 +958,20 @@ export class SalesService {
                 roundOffAmount:
                     payload.roundOffAmount ?? 0,
 
+                isTdsApplicable: payload.isTdsApplicable ?? null,
+                tdsPercent: payload.isTdsApplicable ? (payload.tdsPercent ?? null) : null,
+                tdsAmount: payload.isTdsApplicable ? (payload.tdsAmount ?? null) : null,
+                tdsCategoryId: payload.isTdsApplicable ? (payload.tdsCategoryId ?? null) : null,
+                isTcsApplicable: payload.isTcsApplicable ?? (payload.tcsAmount ? true : null),
+                tcsPercent: payload.isTcsApplicable || payload.tcsAmount
+                    ? (payload.tcsPercent ?? null)
+                    : null,
                 tcsAmount:
                     payload.tcsAmount ?? 0,
+                tcsCategoryId:
+                    (payload.isTcsApplicable || payload.tcsAmount)
+                        ? (payload.tcsCategoryId ?? null)
+                        : null,
 
                 remarks:
                     payload.remarks?.trim(),
@@ -1090,32 +1110,18 @@ export class SalesService {
         const existingRemarks =
             sale.remarks?.trim();
 
-        if (existingRemarks) {
-            return sale;
-        }
+        let finalSale = sale;
 
-        const narration =
-            buildSaleNarration(
-                sale
-            );
-
-        const updatedSale =
-            await prisma.sale.update({
-
-                where: {
-                    id: sale.id
-                },
-
-                data: {
-                    remarks: narration
-                },
-
+        if (!existingRemarks) {
+            const narration = buildSaleNarration(sale);
+            finalSale = await prisma.sale.update({
+                where: { id: sale.id },
+                data: { remarks: narration },
                 include: {
                     agency: true,
                     branch: true,
                     transport: true,
                     transactions: true,
-
                     items: {
                         include: {
                             product: true,
@@ -1124,8 +1130,34 @@ export class SalesService {
                     }
                 }
             });
+        }
 
-        return updatedSale;
+        if (payload.isTdsApplicable && payload.tdsCategoryId && Number(payload.tdsAmount) > 0) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TDS",
+                categoryId: payload.tdsCategoryId,
+                amount: Number(payload.tdsAmount),
+                branchId: finalSale.branchId,
+                agencyId: finalSale.agencyId,
+                referenceLabel: finalSale.invoiceNo
+            });
+        }
+        if (
+            (payload.isTcsApplicable || Number(payload.tcsAmount) > 0) &&
+            payload.tcsCategoryId &&
+            Number(payload.tcsAmount) > 0
+        ) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TCS",
+                categoryId: payload.tcsCategoryId,
+                amount: Number(payload.tcsAmount),
+                branchId: finalSale.branchId,
+                agencyId: finalSale.agencyId,
+                referenceLabel: finalSale.invoiceNo
+            });
+        }
+
+        return finalSale;
     }
 
     /**

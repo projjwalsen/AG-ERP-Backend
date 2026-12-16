@@ -2,6 +2,7 @@ import { Router } from "express";
 import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
 import * as controller from "./manufacturing.controller";
+import * as distillationController from "./distillation.controller";
 
 const router = Router();
 router.use(authMiddleware);
@@ -244,6 +245,37 @@ router.patch(
     checkPermission("PRODUCT:WRITE"),
     auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Manufacture", entityLabel: "Blending" }),
     controller.rejectManufacture
+);
+
+router.post(
+    "/distillations",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "Distillation", entityLabel: "Distillation" }),
+    distillationController.createDistillation
+);
+router.get("/distillations", checkPermission("PRODUCT:VIEW"), distillationController.listDistillations);
+router.get(
+    "/distillations/:distillationId",
+    checkPermission("PRODUCT:VIEW"),
+    distillationController.getDistillation
+);
+router.post(
+    "/distillations/:distillationId/terminate",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Distillation", entityLabel: "Terminate" }),
+    distillationController.terminateDistillation
+);
+router.post(
+    "/distillations/:distillationId/reject",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Distillation", entityLabel: "Reject" }),
+    distillationController.rejectDistillation
+);
+router.post(
+    "/distillations/:distillationId/approve",
+    checkPermission("PRODUCT:WRITE"),
+    auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "Distillation", entityLabel: "Approve" }),
+    distillationController.approveDistillation
 );
 
 export default router;

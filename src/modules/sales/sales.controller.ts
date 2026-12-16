@@ -26,6 +26,14 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             referenceDate,
 
             roundOffAmount,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
 
             transport,
 
@@ -58,6 +66,14 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             referenceDate,
 
             roundOffAmount,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
 
             transport,
 
