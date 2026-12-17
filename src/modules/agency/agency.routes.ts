@@ -33,6 +33,7 @@ router.use(authMiddleware);
  *               gstin:
  *                 type: string
  *                 example: 19ABCDE1234F1Z5
+ *                 description: When present, the backend calls the NIC e-Way Bill Get GSTIN Details API and stores the legal name, trade name, status, taxpayer type, and registration details. A cancelled, inactive, or blocked GSTIN is rejected.
  *               contactPerson:
  *                 type: string
  *                 example: Raj Sharma
@@ -57,6 +58,22 @@ router.use(authMiddleware);
  *               pinCode:
  *                 type: string
  *                 example: "700001"
+ *               creditPeriodEnabled:
+ *                 type: boolean
+ *                 default: false
+ *                 description: When true, creditPeriodDays is required and saved. When false, the credit period is cleared.
+ *               creditPeriodDays:
+ *                 type: integer
+ *                 example: 30
+ *                 description: Number of credit days. Used only when creditPeriodEnabled is true.
+ *               creditLimitEnabled:
+ *                 type: boolean
+ *                 default: false
+ *                 description: When true, creditLimit is required and saved. When false, the credit limit is cleared.
+ *               creditLimit:
+ *                 type: number
+ *                 example: 500000
+ *                 description: Credit limit amount. Used only when creditLimitEnabled is true.
  *               branches:
  *                 type: array
  *                 items:
@@ -210,6 +227,8 @@ router.get(
  *                 enum: [VENDOR, CLIENT, BOTH]
  *               gstin:
  *                 type: string
+ *                 nullable: true
+ *                 description: Send the GSTIN to verify it again through the e-Way Bill API. Send null or an empty string to clear it and its saved GST details.
  *               contactPerson:
  *                 type: string
  *               mobileNumber:
@@ -226,6 +245,18 @@ router.get(
  *                 type: string
  *               pinCode:
  *                 type: string
+ *               creditPeriodEnabled:
+ *                 type: boolean
+ *                 description: When true, send creditPeriodDays. When false, the saved credit period is cleared.
+ *               creditPeriodDays:
+ *                 type: integer
+ *                 nullable: true
+ *               creditLimitEnabled:
+ *                 type: boolean
+ *                 description: When true, send creditLimit. When false, the saved credit limit is cleared.
+ *               creditLimit:
+ *                 type: number
+ *                 nullable: true
  *               branches:
  *                 type: array
  *                 items:

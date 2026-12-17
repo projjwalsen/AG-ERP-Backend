@@ -228,6 +228,17 @@ model Agency {
 
   gstin String? @unique
 
+  gstLegalName        String?
+  gstTradeName        String?
+  gstStatus           String?
+  gstTaxpayerType     String?
+  gstRegistrationDate DateTime? @db.Date
+  gstBlockStatus      String?
+  gstAddress          String?
+  gstStateCode        String?
+  gstPinCode          String?
+  gstVerifiedAt       DateTime?
+
   contactPerson String?
   mobileNumber  String?
   email         String?
@@ -249,6 +260,11 @@ model Agency {
 
   panNo String?
   cstNo String?
+
+  creditPeriodEnabled Boolean @default(false)
+  creditPeriodDays    Int?
+  creditLimitEnabled  Boolean @default(false)
+  creditLimit         Decimal? @db.Decimal(18, 2)
 
   ledger                 Ledger[]
   branches               AgencyBranch[]
