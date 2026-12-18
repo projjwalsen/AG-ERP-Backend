@@ -1,4 +1,6 @@
 import {
+    JournalDirection,
+    OrderLineType,
     Prisma,
     ProductUnit,
     PurchaseOrderStatus
@@ -11,16 +13,24 @@ import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
+import { LedgerService } from "../accounting/ledger/ledger.service";
+import { postApprovedAssetJournal, resolveAssetLedger } from "../accounting/asset-order";
 
 /* ============================================================
  * TYPES
  * ============================================================ */
 
 type PurchaseOrderItemPayload = {
-    productId: string;
+    productId?: string;
     quantity: number;
-    unit: ProductUnit;
+    unit?: ProductUnit;
     purchasePrice: number;
+    assetName?: string;
+    groupId?: string;
+    subGroupId?: string | null;
+    ledgerType?: string;
+    ledgerId?: string | null;
+    ledgerName?: string | null;
 };
 
 type CreatePurchaseOrderPayload = {
@@ -28,6 +38,8 @@ type CreatePurchaseOrderPayload = {
     branchId: string;
 
     remarks?: string;
+
+    orderType?: OrderLineType | string;
 
     items: PurchaseOrderItemPayload[];
 };
@@ -121,7 +133,10 @@ const includePurchaseOrderDetails = {
 
     items: {
         include: {
-            product: true
+            product: true,
+            ledger: true,
+            ledgerGroup: true,
+            ledgerSubGroup: true
         }
     },
 
@@ -467,11 +482,21 @@ export class PurchaseOrderService {
 
                 /* ---------------- ITEMS ---------------- */
 
+                const orderType =
+                    this.resolveOrderType(payload.orderType);
+
                 const items =
-                    await this.normalizeItems(
-                        tx,
-                        payload.items
-                    );
+                    orderType === OrderLineType.ASSET
+                        ? await this.normalizeAssetItems(
+                            tx,
+                            actor,
+                            payload.branchId,
+                            payload.items
+                        )
+                        : await this.normalizeItems(
+                            tx,
+                            payload.items
+                        );
 
 
                 /* ---------------- TOTAL ---------------- */
@@ -495,7 +520,7 @@ export class PurchaseOrderService {
 
                 /* ---------------- CREATE ---------------- */
 
-                return tx.purchaseOrder.create({
+                const created = await tx.purchaseOrder.create({
 
                     data: {
 
@@ -516,6 +541,8 @@ export class PurchaseOrderService {
                             payload.remarks?.trim() ||
                             null,
 
+                        orderType,
+
                         status:
                             PurchaseOrderStatus.PENDING,
 
@@ -530,8 +557,101 @@ export class PurchaseOrderService {
                     include:
                         includePurchaseOrderDetails
                 });
+
+                if (orderType === OrderLineType.ASSET) {
+                    const vendorLedger = await LedgerService.getOrCreateVendorLedger(
+                        tx,
+                        payload.branchId,
+                        payload.agencyId
+                    );
+                    for (const item of created.items) {
+                        if (!item.ledgerId || !item.assetName) continue;
+                        const journal = await postApprovedAssetJournal(tx, {
+                            branchId: payload.branchId,
+                            agencyId: payload.agencyId,
+                            actorId: actor.id,
+                            assetLedgerId: item.ledgerId,
+                            assetLedgerName: item.ledger?.name || item.assetName,
+                            counterLedgerId: vendorLedger.id,
+                            amount: Number(item.totalAmount),
+                            direction: JournalDirection.OUTWARD,
+                            remarks: `Asset ${item.assetName} on purchase order ${created.poNo}`,
+                        });
+                        await tx.purchaseOrderItem.update({
+                            where: { id: item.id },
+                            data: { journalId: journal.id }
+                        });
+                    }
+                }
+
+                return tx.purchaseOrder.findUnique({
+                    where: { id: created.id },
+                    include: includePurchaseOrderDetails
+                });
             }
         );
+    }
+
+    private static resolveOrderType(value?: string) {
+        const orderType = String(value || OrderLineType.INVENTORY).trim().toUpperCase();
+        if (orderType === OrderLineType.ASSET) return OrderLineType.ASSET;
+        if (orderType === OrderLineType.INVENTORY || !value) return OrderLineType.INVENTORY;
+        throw new ApiError("Order type must be INVENTORY or ASSET", 400);
+    }
+
+    private static async normalizeAssetItems(
+        tx: Prisma.TransactionClient,
+        actor: any,
+        branchId: string,
+        items?: PurchaseOrderItemPayload[]
+    ) {
+        if (!items?.length) {
+            throw new ApiError("Purchase order items are required", 400);
+        }
+
+        const names = new Set<string>();
+        const prepared = [];
+        for (const [index, item] of items.entries()) {
+            const assetName = item.assetName?.trim();
+            if (!assetName) {
+                throw new ApiError(`Asset name is required for item ${index + 1}`, 400);
+            }
+            const key = assetName.toLowerCase();
+            if (names.has(key)) {
+                throw new ApiError(`Asset ${assetName} is already on this purchase order`, 400);
+            }
+            names.add(key);
+
+            const qty = quantity(item.quantity);
+            const price = money(item.purchasePrice);
+            if (qty <= 0) {
+                throw new ApiError(`Quantity must be greater than zero for ${assetName}`, 400);
+            }
+            if (price < 0) {
+                throw new ApiError(`Purchase price cannot be negative for ${assetName}`, 400);
+            }
+
+            const resolved = await resolveAssetLedger(tx, {
+                groupId: item.groupId,
+                subGroupId: item.subGroupId,
+                ledgerType: item.ledgerType,
+                ledgerId: item.ledgerId,
+                ledgerName: item.ledgerName,
+            }, actor.id, branchId);
+
+            prepared.push({
+                assetName,
+                ledgerGroupId: resolved.groupId,
+                ledgerSubGroupId: resolved.subGroupId,
+                ledgerCategory: resolved.ledgerType,
+                ledgerId: resolved.ledger.id,
+                quantity: qty,
+                unit: ProductUnit.NOS,
+                purchasePrice: price,
+                totalAmount: money(qty * price),
+            });
+        }
+        return prepared;
     }
 
 
@@ -1034,9 +1154,6 @@ export class PurchaseOrderService {
 
                     productName:
                         item.product.name,
-
-                    sku:
-                        item.product.sku,
 
                     hsnNo:
                         item.product.hsnNo,
@@ -1738,7 +1855,6 @@ export class PurchaseOrderService {
 
                         id: item.id,
                         productId: item.productId,
-                        sku: item.product.sku,
 
                         // ITEM
                         name:

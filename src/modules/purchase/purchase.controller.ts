@@ -34,6 +34,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
 
             remarks,
             path,
+            purchaseOrderId,
 
             transport,
 
@@ -65,6 +66,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             tcsCategoryId,
             remarks,
             path,
+            purchaseOrderId,
             transport,
             items,
         });

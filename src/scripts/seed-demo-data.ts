@@ -231,15 +231,15 @@ async function main() {
 
     // Products — 2 purchased, 2 manufactured
     const makeProduct = async (payload: {
-        sku: string;
         name: string;
         productType: ProductType;
         category: string;
     }) => {
-        const existing = await prisma.product.findUnique({ where: { sku: payload.sku } });
+        const existing = await prisma.product.findFirst({
+            where: { name: { equals: payload.name, mode: "insensitive" } }
+        });
         if (existing) return existing;
         return ProductService.createProduct(actor, {
-            sku: payload.sku,
             name: payload.name,
             category: payload.category,
             productType: payload.productType,
@@ -253,25 +253,21 @@ async function main() {
     };
 
     const purchasedA = await makeProduct({
-        sku: "DEMO-PUR-BASE-A",
         name: "Demo Base Oil A",
         productType: ProductType.PURCHASED,
         category: "Raw Material"
     });
     const purchasedB = await makeProduct({
-        sku: "DEMO-PUR-BASE-B",
         name: "Demo Base Oil B",
         productType: ProductType.PURCHASED,
         category: "Raw Material"
     });
     const manufacturedA = await makeProduct({
-        sku: "DEMO-MFG-BLEND-A",
         name: "Demo Blend Grade A",
         productType: ProductType.MANUFACTURED,
         category: "Finished Goods"
     });
     const manufacturedB = await makeProduct({
-        sku: "DEMO-MFG-BLEND-B",
         name: "Demo Blend Grade B",
         productType: ProductType.MANUFACTURED,
         category: "Finished Goods"

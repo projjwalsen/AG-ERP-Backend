@@ -6664,8 +6664,17 @@ export class LedgerService {
         const roundOff =
             Number(purchase.roundOffAmount);
 
+        const assetOrder = purchase.purchaseOrderId
+            ? await tx.purchaseOrder.findUnique({
+                where: { id: purchase.purchaseOrderId },
+                select: { orderType: true }
+            })
+            : null;
+
         const vendorAmount =
-            Number(purchase.grandTotal);
+            assetOrder?.orderType === "ASSET"
+                ? money(Number(purchase.grandTotal) - Number(purchase.subtotalAmount))
+                : Number(purchase.grandTotal);
 
         const gstEntries: VoucherEntryPayload[] = [];
 
@@ -6734,6 +6743,14 @@ export class LedgerService {
         //     diff: money(debit - credit)
         // });
 
+        if (
+            assetOrder?.orderType === "ASSET" &&
+            money(vendorAmount) === 0 &&
+            money(roundOff) === 0
+        ) {
+            return null;
+        }
+
         return this.createVoucher({
             voucherType:
                 purchase.voucherType ?? VoucherType.PURCHASE,
@@ -6751,14 +6768,16 @@ export class LedgerService {
 
             entries: [
 
-                {
-                    ledgerId: purchaseLedger.id,
-                    entryType: EntryType.DEBIT,
-                    amount: Number(purchase.subtotalAmount),
-                    branchId: purchase.branchId,
-                    narration:
-                        `Invoice:${purchase.invoiceNo} Purchase Value`
-                },
+                ...(assetOrder?.orderType === "ASSET"
+                    ? []
+                    : [{
+                        ledgerId: purchaseLedger.id,
+                        entryType: EntryType.DEBIT,
+                        amount: Number(purchase.subtotalAmount),
+                        branchId: purchase.branchId,
+                        narration:
+                            `Invoice:${purchase.invoiceNo} Purchase Value`
+                    }]),
 
                 ...gstEntries,
 
@@ -6780,14 +6799,18 @@ export class LedgerService {
                     }]
                     : []),
 
-                {
-                    ledgerId: vendorLedger.id,
-                    entryType: EntryType.CREDIT,
-                    amount: Number(purchase.grandTotal),
-                    branchId: purchase.branchId,
-                    narration:
-                        `Invoice:${purchase.invoiceNo} Vendor Payable`
-                }
+                ...(money(vendorAmount) === 0
+                    ? []
+                    : [{
+                        ledgerId: vendorLedger.id,
+                        entryType: vendorAmount > 0
+                            ? EntryType.CREDIT
+                            : EntryType.DEBIT,
+                        amount: Math.abs(vendorAmount),
+                        branchId: purchase.branchId,
+                        narration:
+                            `Invoice:${purchase.invoiceNo} Vendor Payable`
+                    }])
 
             ]
         }, tx);
@@ -6841,6 +6864,14 @@ export class LedgerService {
         const roundOff =
             Number(sale.roundOffAmount);
 
+        const assetOrder = sale.salesOrderId
+            ? await tx.salesOrder.findUnique({
+                where: { id: sale.salesOrderId },
+                select: { orderType: true }
+            })
+            : null;
+        const assetSale = assetOrder?.orderType === "ASSET";
+
         // The database schema contains tcsAmount, but older generated Prisma
         // clients may not expose it on the inferred Sale type yet.
         const saleWithTcs = sale as typeof sale & { tcsAmount?: unknown };
@@ -6876,6 +6907,19 @@ export class LedgerService {
             });
         }
 
+        const customerAmount = assetSale
+            ? money(Number(sale.grandTotal) - Number(sale.subTotalAmount))
+            : Number(sale.grandTotal);
+
+        if (
+            assetSale &&
+            money(customerAmount) === 0 &&
+            money(roundOff) === 0 &&
+            money(tcsAmount) === 0
+        ) {
+            return null;
+        }
+
         return this.createVoucher({
             voucherType: VoucherType.SALE,
             sourceId: sale.id,
@@ -6887,23 +6931,29 @@ export class LedgerService {
 
             entries: [
 
-                {
-                    ledgerId: customerLedger.id,
-                    entryType: EntryType.DEBIT,
-                    amount: Number(sale.grandTotal),
-                    branchId: sale.branchId,
-                    narration:
-                        `Invoice:${sale.invoiceNo} Customer Receivable`
-                },
+                ...(money(customerAmount) === 0
+                    ? []
+                    : [{
+                        ledgerId: customerLedger.id,
+                        entryType: customerAmount > 0
+                            ? EntryType.DEBIT
+                            : EntryType.CREDIT,
+                        amount: Math.abs(customerAmount),
+                        branchId: sale.branchId,
+                        narration:
+                            `Invoice:${sale.invoiceNo} Customer Receivable`
+                    }]),
 
-                {
-                    ledgerId: salesLedger.id,
-                    entryType: EntryType.CREDIT,
-                    amount: Number(sale.subTotalAmount),
-                    branchId: sale.branchId,
-                    narration:
-                        `Invoice:${sale.invoiceNo} Sales`
-                },
+                ...(assetSale
+                    ? []
+                    : [{
+                        ledgerId: salesLedger.id,
+                        entryType: EntryType.CREDIT,
+                        amount: Number(sale.subTotalAmount),
+                        branchId: sale.branchId,
+                        narration:
+                            `Invoice:${sale.invoiceNo} Sales`
+                    }]),
 
                 ...gstLines,
 

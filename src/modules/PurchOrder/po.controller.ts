@@ -33,6 +33,7 @@ export const createPurchaseOrder = async (
             agencyId,
             branchId,
             remarks,
+            orderType,
             items
         } = req.body;
 
@@ -44,6 +45,7 @@ export const createPurchaseOrder = async (
                         agencyId,
                         branchId,
                         remarks,
+                        orderType,
 
                         items:
                             Array.isArray(items)
@@ -51,6 +53,24 @@ export const createPurchaseOrder = async (
                                     (item: any) => ({
                                         productId:
                                             item.productId,
+
+                                        assetName:
+                                            item.assetName,
+
+                                        groupId:
+                                            item.groupId,
+
+                                        subGroupId:
+                                            item.subGroupId,
+
+                                        ledgerType:
+                                            item.ledgerType,
+
+                                        ledgerId:
+                                            item.ledgerId,
+
+                                        ledgerName:
+                                            item.ledgerName,
 
                                         quantity:
                                             Number(

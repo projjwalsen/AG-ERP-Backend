@@ -13,10 +13,6 @@ export const inventoryBatchColumns: ExportColumn<any>[] = [
         width: 40
     },
     {
-        header: "SKU",
-        key: "product.sku"
-    },
-    {
         header: "Batch No",
         key: "batchNo"
     },

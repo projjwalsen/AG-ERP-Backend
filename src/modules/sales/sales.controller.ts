@@ -7,6 +7,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
         const {
             agencyId,
             branchId,
+            salesOrderId,
 
             invoiceNo,
             invoiceDate,
@@ -78,6 +79,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            salesOrderId,
 
         items
         });

@@ -5569,7 +5569,7 @@ export class ReportingService {
             batches.map(batch => ({
 
                 productCode:
-                    batch.product.sku,
+                    batch.product.id,
 
                 productName:
                     batch.product.name,

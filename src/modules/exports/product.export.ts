@@ -7,11 +7,6 @@ export const productLedgerColumns: ExportColumn<any>[] = [
         width: 20
     },
     {
-        header: "Product SKU",
-        key: "productSKU",
-        width: 20
-    },
-    {
         header: "Product Name",
         key: "productName",
         width: 35

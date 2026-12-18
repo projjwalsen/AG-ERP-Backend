@@ -197,7 +197,6 @@ async function main() {
 
     const products = readSheet("Product.xlsx").map(r => ({
         id: asString(r.id)!,
-        sku: asString(r.sku)!,
         name: asString(r.name)!,
         category: asString(r.category),
         description: asString(r.description),
@@ -396,7 +395,6 @@ async function main() {
             where: { id: row.id },
             create: row,
             update: {
-                sku: row.sku,
                 name: row.name,
                 category: row.category,
                 description: row.description,

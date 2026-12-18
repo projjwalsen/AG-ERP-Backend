@@ -16,8 +16,10 @@ import {
 } from "../../core/utils/localAttachmentStorage";
 
 type PurchaseItemPayload = {
-    productId: string;
-    batchNo: string;
+    productId?: string;
+    purchaseOrderItemId?: string;
+    assetName?: string;
+    batchNo?: string;
 
     quantity: number;
     unit: ProductUnit;
@@ -170,6 +172,15 @@ export class PurchaseService {
     ) {
         if(!actor?.id){
             throw new ApiError("Unauthorized", 401);
+        }
+        if (payload.purchaseOrderId) {
+            const linkedOrder = await prisma.purchaseOrder.findUnique({
+                where: { id: payload.purchaseOrderId },
+                select: { orderType: true }
+            });
+            if (linkedOrder?.orderType === "ASSET") {
+                return this.createAssetPurchase(actor, payload);
+            }
         }
         const normalizedInvoiceNo = payload.invoiceNo.trim().toUpperCase();
         const voucherType =
@@ -837,7 +848,6 @@ export class PurchaseService {
                                 select: {
                                     id: true,
                                     name: true,
-                                    sku: true,
                                     hsnNo: true,
                                     applicableGST: true
                                 }
@@ -1148,6 +1158,156 @@ export class PurchaseService {
         return { hasAttachment: false };
     }
 
+    static async createAssetPurchase(
+        actor: any,
+        payload: createPurchasePayload
+    ) {
+        if (!payload.purchaseOrderId) {
+            throw new ApiError("Asset purchase needs a purchase order", 400);
+        }
+        if (!payload.agencyId || !payload.branchId || !payload.invoiceNo?.trim()) {
+            throw new ApiError("Missing required purchase fields", 400);
+        }
+        if (!payload.items?.length) {
+            throw new ApiError("Send each asset with its GST percent", 400);
+        }
+
+        const normalizedInvoiceNo = payload.invoiceNo.trim().toUpperCase();
+        const order = await prisma.purchaseOrder.findUnique({
+            where: { id: payload.purchaseOrderId },
+            include: { items: true }
+        });
+        if (!order || order.orderType !== "ASSET") {
+            throw new ApiError("Selected purchase order is not an asset order", 400);
+        }
+        if (order.status === "REJECTED") {
+            throw new ApiError("Rejected purchase order cannot be purchased", 400);
+        }
+        if (order.agencyId !== payload.agencyId || order.branchId !== payload.branchId) {
+            throw new ApiError("Purchase agency and branch must match the purchase order", 400);
+        }
+
+        const [agency, branch, existingInvoice] = await Promise.all([
+            prisma.agency.findUnique({ where: { id: payload.agencyId } }),
+            prisma.branch.findUnique({ where: { id: payload.branchId } }),
+            prisma.purchase.findFirst({
+                where: {
+                    branchId: payload.branchId,
+                    agencyId: payload.agencyId,
+                    invoiceNo: normalizedInvoiceNo
+                }
+            })
+        ]);
+        if (!agency) throw new ApiError("Agency not found", 404);
+        if (agency.type !== "VENDOR" && agency.type !== "BOTH") {
+            throw new ApiError("Selected agency is not a vendor", 400);
+        }
+        if (!branch || !branch.isActive) throw new ApiError("Branch is inactive", 400);
+        if (existingInvoice) throw new ApiError("Purchase invoice already exists", 400);
+
+        const money = (value: number) => Math.round(Number(value || 0) * 100) / 100;
+        const sameState = hasSameGstState(branch, agency);
+        let subTotalAmount = 0;
+        let totalCGSTAmount = 0;
+        let totalSGSTAmount = 0;
+        let totalIGSTAmount = 0;
+        let totalGSTAmount = 0;
+        const used = new Set<string>();
+        const processedItems = [];
+
+        for (const [index, item] of payload.items.entries()) {
+            const source = order.items.find(row =>
+                (item.purchaseOrderItemId && row.id === item.purchaseOrderItemId) ||
+                (item.assetName && row.assetName?.toLowerCase() === item.assetName.trim().toLowerCase())
+            );
+            if (!source?.assetName || !source.ledgerId) {
+                throw new ApiError(`Asset on line ${index + 1} is not on this purchase order`, 400);
+            }
+            if (used.has(source.id)) {
+                throw new ApiError(`Asset ${source.assetName} is repeated`, 400);
+            }
+            used.add(source.id);
+
+            const quantity = Number(source.quantity);
+            const purchasePrice = Number(source.purchasePrice);
+            const gstPercent = Number(item.gstPercent ?? 0);
+            if (quantity <= 0) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
+            if (purchasePrice < 0) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
+            if (!Number.isFinite(gstPercent) || gstPercent < 0) {
+                throw new ApiError(`Invalid GST percent for ${source.assetName}`, 400);
+            }
+
+            const taxableAmount = money(quantity * purchasePrice);
+            const cgstAmount = sameState ? money((taxableAmount * gstPercent) / 200) : 0;
+            const sgstAmount = sameState ? money((taxableAmount * gstPercent) / 200) : 0;
+            const igstAmount = sameState ? 0 : money((taxableAmount * gstPercent) / 100);
+            const gstAmount = money(cgstAmount + sgstAmount + igstAmount);
+            const totalAmount = money(taxableAmount + gstAmount);
+
+            subTotalAmount = money(subTotalAmount + taxableAmount);
+            totalCGSTAmount = money(totalCGSTAmount + cgstAmount);
+            totalSGSTAmount = money(totalSGSTAmount + sgstAmount);
+            totalIGSTAmount = money(totalIGSTAmount + igstAmount);
+            totalGSTAmount = money(totalGSTAmount + gstAmount);
+
+            processedItems.push({
+                assetName: source.assetName,
+                ledgerId: source.ledgerId,
+                batchNo: "ASSET",
+                quantity,
+                unit: ProductUnit.NOS,
+                purchasePrice: money(purchasePrice),
+                taxableAmount,
+                gstPercent,
+                gstAmount,
+                totalAmount
+            });
+        }
+
+        const roundOffAmount = payload.roundOffAmount ?? 0;
+        const grandTotal = money(subTotalAmount + totalGSTAmount + roundOffAmount);
+
+        return prisma.purchase.create({
+            data: {
+                purchaseOrderId: order.id,
+                agencyId: payload.agencyId,
+                branchId: payload.branchId,
+                invoiceNo: normalizedInvoiceNo,
+                invoiceDate: payload.invoiceDate ? new Date(payload.invoiceDate) : new Date(),
+                supplierInvoiceDate: payload.supplierInvoiceDate
+                    ? new Date(payload.supplierInvoiceDate)
+                    : undefined,
+                voucherType: VoucherType.PURCHASE,
+                otherReference: payload.otherReference,
+                subtotalAmount: subTotalAmount,
+                totalCGSTAmount,
+                totalSGSTAmount,
+                totalIGSTAmount,
+                totalGSTAmount,
+                roundOffAmount,
+                grandTotal,
+                remarks: payload.remarks?.trim() || null,
+                path: payload.path,
+                createdById: actor.id,
+                items: { create: processedItems }
+            },
+            include: {
+                items: {
+                    include: {
+                        ledger: true
+                    }
+                },
+                agency: true,
+                branch: true,
+                purchaseOrder: {
+                    include: {
+                        items: true
+                    }
+                }
+            }
+        });
+    }
+
     static async approvePurchase(
         actor: any,
         purchaseId: string
@@ -1223,6 +1383,7 @@ export class PurchaseService {
             // STEP 1: Update Inventory & Product Ledger
             // ========================================================
             for (const item of lockedPurchase.items) {
+                if (!item.productId) continue;
 
                 // Add stock to inventory
                 const batch = await InventoryService.addStock(tx, {
@@ -1910,7 +2071,6 @@ export class PurchaseService {
                                 select: {
                                     id: true,
                                     name: true,
-                                    sku: true,
                                     hsnNo: true,
                                     applicableGST: true
                                 }

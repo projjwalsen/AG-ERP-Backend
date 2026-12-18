@@ -5,7 +5,6 @@ import { convertKGToLTR } from "../../core/utils/density.utils";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 
 type CreateProductPayload = {
-    sku: string;
     name: string;
     category: string;
     productType?: ProductType;
@@ -40,9 +39,9 @@ export class ProductService {
                 401
             )
         }
-        if(!payload.sku || !payload.name || !payload.category || !payload.baseUnit){
+        if(!payload.name || !payload.category || !payload.baseUnit){
             throw new ApiError(
-                "Missing required fields: sku, name, category, baseUnit",
+                "Missing required fields: name, category, baseUnit",
                 400
             )
         }
@@ -66,19 +65,6 @@ export class ProductService {
                     ).toFixed(2)
                 );
         }
-        const normalizedSKU = payload.sku.trim().toUpperCase();
-
-        const existingProduct = await prisma.product.findUnique({
-            where: { sku: normalizedSKU }
-        });
-
-        if(existingProduct){
-            throw new ApiError(
-                "Product with the same SKU already exists",
-                400
-            )
-        }
-
         if(payload.density !== undefined && payload.density <= 0){
             throw new ApiError(
                 "Density must be greater than 0",
@@ -118,7 +104,6 @@ export class ProductService {
         const product = await prisma.$transaction(async tx => {
             const product = await tx.product.create({
                 data: {
-                    sku: normalizedSKU,
                     name: payload.name.trim(),
                     category: payload.category.trim(),
                     productType,
@@ -137,7 +122,6 @@ export class ProductService {
                 },
                 select: {
                     id: true,
-                    sku: true,
                     name: true,
                     category: true,
                     productType: true,
@@ -209,7 +193,6 @@ export class ProductService {
             ...(search && {
                 OR: [
                     { name: { contains: search, mode: "insensitive" as const } },
-                    { sku:  { contains: search, mode: "insensitive" as const } },
                 ]
             })
         };
@@ -224,7 +207,6 @@ export class ProductService {
 
                 select: {
                     id: true,
-                    sku: true,
                     name: true,
                     category: true,
                     productType: true,
@@ -248,7 +230,6 @@ export class ProductService {
                                         select: {
                                             id: true,
                                             name: true,
-                                            sku: true
                                         }
                                     }
                                 }
@@ -313,7 +294,6 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 productType: true,
@@ -380,20 +360,7 @@ export class ProductService {
             )
         }
 
-        const normalizedSKU = payload.sku?.trim().toUpperCase();
         const normalizedPrice = payload.sellPricePerUnit !== undefined ? Number(payload.sellPricePerUnit) : undefined;
-        if(normalizedSKU && normalizedSKU !== existingProduct.sku){
-            const existingProductWithSKU = await prisma.product.findUnique({
-                where: { sku: normalizedSKU }
-            });
-
-            if(existingProductWithSKU){
-                throw new ApiError(
-                    "Product with this SKU already exists",
-                    400
-                )
-            }
-        }
 
         if (
             payload.density !== undefined &&
@@ -464,7 +431,6 @@ export class ProductService {
         const updatedProduct = await prisma.product.update({
             where: { id: productId },
             data: {
-                sku: normalizedSKU,
                 name: payload.name?.trim(),
                 category: payload.category?.trim(),
                 productType: payload.productType,
@@ -481,7 +447,6 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 productType: true,
@@ -562,7 +527,6 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 isActive: true,

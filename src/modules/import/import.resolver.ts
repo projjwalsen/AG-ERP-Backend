@@ -850,7 +850,6 @@ export class ImportResolver {
             })
             : await prisma.product.create({
             data: {
-                sku: crypto.randomUUID(),
                 name: "SCRAP DRUM",
                 density: 1,
                 baseUnit: ProductUnit.NOS,
@@ -1579,7 +1578,6 @@ export class ImportResolver {
         if (!product) {
             product = await prisma.product.create({
                 data: {
-                    sku: randomUUID(),
                     name: canonicalName || String(dto.particulars || "").trim(),
                     hsnNo: dto.hsnNo,
                     applicableGST: Number(dto.gstPercent || 0),
@@ -1682,8 +1680,6 @@ export class ImportResolver {
                     await tx.product.create({
 
                         data: {
-
-                            sku: crypto.randomUUID(),
 
                             name: dto.productName.trim(),
 
@@ -1923,7 +1919,7 @@ export class ImportResolver {
 
                         data: {
 
-                            code: `PROD-${product.sku.substring(0, 8)}`,
+                            code: `PROD-${product.id.substring(0, 8)}`,
 
                             product: {
 
@@ -2235,8 +2231,6 @@ export class ImportResolver {
                 await prisma.product.create({
 
                     data: {
-
-                        sku: crypto.randomUUID(),
 
                         name: this.canonicalizeProductName(
                             dto.particulars!
@@ -2675,7 +2669,7 @@ export class ImportResolver {
             let ledger = await tx.productLedger.findUnique({ where: { productId: product.id } });
             if (!ledger) {
                 ledger = await tx.productLedger.create({
-                    data: { code: `PROD-${product.sku.substring(0, 8)}`, productId: product.id }
+                    data: { code: `PROD-${product.id.substring(0, 8)}`, productId: product.id }
                 });
             }
 

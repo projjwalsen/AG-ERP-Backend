@@ -1,4 +1,6 @@
 import {
+    JournalDirection,
+    OrderLineType,
     Prisma,
     ProductUnit,
     SalesOrderStatus
@@ -10,16 +12,24 @@ import { RBACService } from "../rbac/rbac.service";
 import { SalesOrderRenderer } from "../../core/utils/SORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
+import { LedgerService } from "../accounting/ledger/ledger.service";
+import { postApprovedAssetJournal, resolveAssetLedger } from "../accounting/asset-order";
 
 /* ============================================================
  * TYPES
  * ============================================================ */
 
 type SalesOrderItemPayload = {
-    productId: string;
+    productId?: string;
     quantity: number;
-    unit: ProductUnit;
+    unit?: ProductUnit;
     sellingPrice: number;
+    assetName?: string;
+    groupId?: string;
+    subGroupId?: string | null;
+    ledgerType?: string;
+    ledgerId?: string | null;
+    ledgerName?: string | null;
 };
 
 type CreateSalesOrderPayload = {
@@ -27,6 +37,8 @@ type CreateSalesOrderPayload = {
     branchId: string;
 
     remarks?: string;
+
+    orderType?: OrderLineType | string;
 
     items: SalesOrderItemPayload[];
 };
@@ -76,7 +88,10 @@ const includeSalesOrderDetails = {
 
     items: {
         include: {
-            product: true
+            product: true,
+            ledger: true,
+            ledgerGroup: true,
+            ledgerSubGroup: true
         }
     },
 
@@ -423,11 +438,21 @@ export class SalesOrderService {
 
                 /* ---------------- ITEMS ---------------- */
 
+                const orderType =
+                    this.resolveOrderType(payload.orderType);
+
                 const items =
-                    await this.normalizeItems(
-                        tx,
-                        payload.items
-                    );
+                    orderType === OrderLineType.ASSET
+                        ? await this.normalizeAssetItems(
+                            tx,
+                            actor,
+                            payload.branchId,
+                            payload.items
+                        )
+                        : await this.normalizeItems(
+                            tx,
+                            payload.items
+                        );
 
 
                 /* ---------------- TOTAL ---------------- */
@@ -451,7 +476,7 @@ export class SalesOrderService {
 
                 /* ---------------- CREATE ---------------- */
 
-                return tx.salesOrder.create({
+                const created = await tx.salesOrder.create({
 
                     data: {
 
@@ -472,6 +497,8 @@ export class SalesOrderService {
                             payload.remarks?.trim() ||
                             null,
 
+                        orderType,
+
                         status:
                             SalesOrderStatus.PENDING,
 
@@ -486,8 +513,101 @@ export class SalesOrderService {
                     include:
                         includeSalesOrderDetails
                 });
+
+                if (orderType === OrderLineType.ASSET) {
+                    const customerLedger = await LedgerService.getOrCreateCustomerLedger(
+                        tx,
+                        payload.branchId,
+                        payload.agencyId
+                    );
+                    for (const item of created.items) {
+                        if (!item.ledgerId || !item.assetName) continue;
+                        const journal = await postApprovedAssetJournal(tx, {
+                            branchId: payload.branchId,
+                            agencyId: payload.agencyId,
+                            actorId: actor.id,
+                            assetLedgerId: item.ledgerId,
+                            assetLedgerName: item.ledger?.name || item.assetName,
+                            counterLedgerId: customerLedger.id,
+                            amount: Number(item.totalAmount),
+                            direction: JournalDirection.INWARD,
+                            remarks: `Asset ${item.assetName} on sales order ${created.soNo}`,
+                        });
+                        await tx.salesOrderItem.update({
+                            where: { id: item.id },
+                            data: { journalId: journal.id }
+                        });
+                    }
+                }
+
+                return tx.salesOrder.findUnique({
+                    where: { id: created.id },
+                    include: includeSalesOrderDetails
+                });
             }
         );
+    }
+
+    private static resolveOrderType(value?: string) {
+        const orderType = String(value || OrderLineType.INVENTORY).trim().toUpperCase();
+        if (orderType === OrderLineType.ASSET) return OrderLineType.ASSET;
+        if (orderType === OrderLineType.INVENTORY || !value) return OrderLineType.INVENTORY;
+        throw new ApiError("Order type must be INVENTORY or ASSET", 400);
+    }
+
+    private static async normalizeAssetItems(
+        tx: Prisma.TransactionClient,
+        actor: any,
+        branchId: string,
+        items?: SalesOrderItemPayload[]
+    ) {
+        if (!items?.length) {
+            throw new ApiError("Sales order items are required", 400);
+        }
+
+        const names = new Set<string>();
+        const prepared = [];
+        for (const [index, item] of items.entries()) {
+            const assetName = item.assetName?.trim();
+            if (!assetName) {
+                throw new ApiError(`Asset name is required for item ${index + 1}`, 400);
+            }
+            const key = assetName.toLowerCase();
+            if (names.has(key)) {
+                throw new ApiError(`Asset ${assetName} is already on this sales order`, 400);
+            }
+            names.add(key);
+
+            const qty = quantity(item.quantity);
+            const price = money(item.sellingPrice);
+            if (qty <= 0) {
+                throw new ApiError(`Quantity must be greater than zero for ${assetName}`, 400);
+            }
+            if (price < 0) {
+                throw new ApiError(`Selling price cannot be negative for ${assetName}`, 400);
+            }
+
+            const resolved = await resolveAssetLedger(tx, {
+                groupId: item.groupId,
+                subGroupId: item.subGroupId,
+                ledgerType: item.ledgerType,
+                ledgerId: item.ledgerId,
+                ledgerName: item.ledgerName,
+            }, actor.id, branchId);
+
+            prepared.push({
+                assetName,
+                ledgerGroupId: resolved.groupId,
+                ledgerSubGroupId: resolved.subGroupId,
+                ledgerCategory: resolved.ledgerType,
+                ledgerId: resolved.ledger.id,
+                quantity: qty,
+                unit: ProductUnit.NOS,
+                sellingPrice: price,
+                totalAmount: money(qty * price),
+            });
+        }
+        return prepared;
     }
 
 
@@ -991,9 +1111,6 @@ export class SalesOrderService {
                     productName:
                         item.product.name,
 
-                    sku:
-                        item.product.sku,
-
                     hsnNo:
                         item.product.hsnNo,
 
@@ -1266,7 +1383,6 @@ export class SalesOrderService {
 
                         id: item.id,
                         productId: item.productId,
-                        sku: item.product.sku,
 
                         name:
                             item.product.name,

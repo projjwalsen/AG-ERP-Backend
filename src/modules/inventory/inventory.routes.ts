@@ -155,7 +155,7 @@ router.get(
  *         name: search
  *         schema:
  *           type: string
- *         description: Search by branch name, product name or SKU
+ *         description: Search by branch name or product name
  *
  *     responses:
  *       200:
@@ -221,10 +221,6 @@ router.get(
  *                               name:
  *                                 type: string
  *                                 example: Industrial Diesel Fuel
- *
- *                               sku:
- *                                 type: string
- *                                 example: IND-DIESEL-FUEL
  *
  *                     meta:
  *                       type: object

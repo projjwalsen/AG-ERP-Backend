@@ -190,10 +190,49 @@ export class TransactionService {
         return `${prefix}${String(sequence).padStart(6, "0")}`;
     }
 
-    private static isAdvanceTransaction(
-        transaction: Pick<Transaction, "purchaseOrderId" | "salesOrderId">
+    /**
+     * Advance Payment: ADV-P-98233W
+     * Advance Receipt: ADV-R-23432G
+     */
+    private static async generateAdvanceRefNo(
+        tx: Prisma.TransactionClient,
+        direction: TransactionDirection
     ) {
-        return Boolean(transaction.purchaseOrderId || transaction.salesOrderId);
+        const prefix =
+            direction === TransactionDirection.INWARD
+                ? "ADV-R-"
+                : "ADV-P-";
+
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const digits = String(Math.floor(Math.random() * 100000)).padStart(5, "0");
+            const letter = String.fromCharCode(65 + Math.floor(Math.random() * 26));
+            const advanceRefNo = `${prefix}${digits}${letter}`;
+            const existing = await tx.transaction.findFirst({
+                where: { advanceRefNo },
+                select: { id: true }
+            });
+            if (!existing) return advanceRefNo;
+        }
+
+        throw new ApiError("Could not generate an advance reference number", 500);
+    }
+
+    private static advanceRemarks(advanceRefNo: string, direction: TransactionDirection) {
+        const kind =
+            direction === TransactionDirection.INWARD
+                ? "Receipt"
+                : "Payment";
+        return `${kind} against reference no. ${advanceRefNo}`;
+    }
+
+    private static isAdvanceTransaction(
+        transaction: Pick<Transaction, "purchaseOrderId" | "salesOrderId" | "advanceRefNo">
+    ) {
+        return Boolean(
+            transaction.purchaseOrderId ||
+            transaction.salesOrderId ||
+            transaction.advanceRefNo
+        );
     }
 
     private static money(value: unknown) {
@@ -2819,27 +2858,24 @@ export class TransactionService {
             );
         }
 
+        const purchaseOrderId = payload.purchaseOrderId?.trim() || null;
+        const salesOrderId = payload.salesOrderId?.trim() || null;
+
         if (payload.direction === TransactionDirection.OUTWARD) {
-            if (!payload.purchaseOrderId) {
-                throw new ApiError(
-                    "Purchase Order is required for Advance Payment",
-                    400
-                );
-            }
-            if (payload.salesOrderId) {
+            if (salesOrderId) {
                 throw new ApiError(
                     "Sales Order is not allowed on Advance Payment",
                     400
                 );
             }
         } else {
-            if (!payload.salesOrderId) {
+            if (!salesOrderId) {
                 throw new ApiError(
                     "Sales Order is required for Advance Receipt",
                     400
                 );
             }
-            if (payload.purchaseOrderId) {
+            if (purchaseOrderId) {
                 throw new ApiError(
                     "Purchase Order is not allowed on Advance Receipt",
                     400
@@ -2902,11 +2938,9 @@ export class TransactionService {
                 }
             }
 
-            let orderTotal = 0;
-
-            if (payload.direction === TransactionDirection.OUTWARD) {
+            if (payload.direction === TransactionDirection.OUTWARD && purchaseOrderId) {
                 const po = await tx.purchaseOrder.findUnique({
-                    where: { id: payload.purchaseOrderId! }
+                    where: { id: purchaseOrderId }
                 });
 
                 if (!po) {
@@ -2947,10 +2981,9 @@ export class TransactionService {
                     );
                 }
 
-                orderTotal = summary.orderTotal;
-            } else {
+            } else if (payload.direction === TransactionDirection.INWARD) {
                 const so = await tx.salesOrder.findUnique({
-                    where: { id: payload.salesOrderId! }
+                    where: { id: salesOrderId! }
                 });
 
                 if (!so) {
@@ -2991,10 +3024,13 @@ export class TransactionService {
                     );
                 }
 
-                orderTotal = summary.orderTotal;
             }
 
             const transactionNo = await this.generateAdvanceTransactionNo(
+                tx,
+                payload.direction
+            );
+            const advanceRefNo = await this.generateAdvanceRefNo(
                 tx,
                 payload.direction
             );
@@ -3002,6 +3038,7 @@ export class TransactionService {
             return tx.transaction.create({
                 data: {
                     transactionNo,
+                    advanceRefNo,
                     status: TransactionStatus.PENDING,
                     settlementType: payload.settlementType,
                     branchId: payload.branchId,
@@ -3013,8 +3050,8 @@ export class TransactionService {
                         payload.settlementType === SettlementType.THIRD_PARTY
                             ? payload.thirdPartyAgencyId || null
                             : null,
-                    purchaseOrderId: payload.purchaseOrderId || null,
-                    salesOrderId: payload.salesOrderId || null,
+                    purchaseOrderId,
+                    salesOrderId,
                     amount: payload.amount,
                     transactionDate: payload.transactionDate
                         ? new Date(payload.transactionDate)
@@ -3027,9 +3064,10 @@ export class TransactionService {
                     paymentThrough: payload.paymentThrough,
                     transactionRefNo: payload.transactionRefNo || null,
                     referenceNo: payload.referenceNo || null,
-                    remarks:
-                        payload.remarks?.trim() ||
-                        `Advance against order (order total ${orderTotal})`,
+                    remarks: this.advanceRemarks(
+                        advanceRefNo,
+                        payload.direction
+                    ),
                     createdById: actor.id
                 },
                 include: {
