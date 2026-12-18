@@ -83,7 +83,14 @@ export const createPurchaseOrder = async (
                                         purchasePrice:
                                             Number(
                                                 item.purchasePrice
-                                            )
+                                            ),
+
+                                        gstPercent:
+                                            item.gstPercent === undefined ||
+                                            item.gstPercent === null ||
+                                            item.gstPercent === ""
+                                                ? undefined
+                                                : Number(item.gstPercent)
                                     })
                                 )
                                 : items
