@@ -178,12 +178,15 @@ async function main() {
         where: { branchId: branch.id, accountNumber: "123456789012" }
     });
     if (!bank) {
-        bank = await BankService.createBankAccount(actor, {
+        const createdBank = await BankService.createBankAccount(actor, {
             branchId: branch.id,
             accountNumber: "123456789012",
             ifscCode: "HDFC0001234",
             bankName: "HDFC Bank",
             bankBranchName: "Khopoli"
+        });
+        bank = await prisma.bankAccount.findUnique({
+            where: { id: createdBank.id }
         });
     }
     console.log(`Bank account: ${bank.bankName} ${bank.accountNumber}`);

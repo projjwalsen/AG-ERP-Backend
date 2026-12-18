@@ -2376,9 +2376,11 @@ export class SalesService {
                         }
                     },
 
-                    ...(bankAccountId !== undefined
-                        ? { bankAccountId }
-                        : {}),
+                    ...(bankAccountId === undefined
+                        ? {}
+                        : bankAccountId
+                            ? { bankAccount: { connect: { id: bankAccountId } } }
+                            : { bankAccount: { disconnect: true } }),
 
                     remarks:
                         payload.remarks !== undefined
