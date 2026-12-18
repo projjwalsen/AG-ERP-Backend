@@ -1,5 +1,4 @@
 import {
-    JournalDirection,
     OrderLineType,
     Prisma,
     ProductUnit,
@@ -13,8 +12,7 @@ import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
-import { LedgerService } from "../accounting/ledger/ledger.service";
-import { postApprovedAssetJournal, resolveAssetLedger } from "../accounting/asset-order";
+import { resolveAssetLedger } from "../accounting/asset-order";
 
 /* ============================================================
  * TYPES
@@ -614,32 +612,6 @@ export class PurchaseOrderService {
                         includePurchaseOrderDetails
                 });
 
-                if (orderType === OrderLineType.ASSET) {
-                    const vendorLedger = await LedgerService.getOrCreateVendorLedger(
-                        tx,
-                        payload.branchId,
-                        payload.agencyId
-                    );
-                    for (const item of created.items) {
-                        if (!item.ledgerId || !item.assetName) continue;
-                        const journal = await postApprovedAssetJournal(tx, {
-                            branchId: payload.branchId,
-                            agencyId: payload.agencyId,
-                            actorId: actor.id,
-                            assetLedgerId: item.ledgerId,
-                            assetLedgerName: item.ledger?.name || item.assetName,
-                            counterLedgerId: vendorLedger.id,
-                            amount: Number(item.totalAmount),
-                            direction: JournalDirection.OUTWARD,
-                            remarks: `Asset ${item.assetName} on purchase order ${created.poNo}`,
-                        });
-                        await tx.purchaseOrderItem.update({
-                            where: { id: item.id },
-                            data: { journalId: journal.id }
-                        });
-                    }
-                }
-
                 return tx.purchaseOrder.findUnique({
                     where: { id: created.id },
                     include: includePurchaseOrderDetails
@@ -686,13 +658,15 @@ export class PurchaseOrderService {
             if (price < 0) {
                 throw new ApiError(`Purchase price cannot be negative for ${assetName}`, 400);
             }
+            const gstPercent = money(item.gstPercent || 0);
+            if (gstPercent < 0) {
+                throw new ApiError(`GST percent cannot be negative for ${assetName}`, 400);
+            }
 
             const resolved = await resolveAssetLedger(tx, {
+                assetName,
                 groupId: item.groupId,
                 subGroupId: item.subGroupId,
-                ledgerType: item.ledgerType,
-                ledgerId: item.ledgerId,
-                ledgerName: item.ledgerName,
             }, actor.id, branchId);
 
             prepared.push({
@@ -704,6 +678,7 @@ export class PurchaseOrderService {
                 quantity: qty,
                 unit: ProductUnit.NOS,
                 purchasePrice: price,
+                gstPercent,
                 totalAmount: money(qty * price),
             });
         }
@@ -930,7 +905,12 @@ export class PurchaseOrderService {
             po.branchId
         );
 
-        return po;
+        const advanceSummary = await TransactionService.getOrderAdvanceSummary(po, "PO");
+
+        return {
+            ...po,
+            advanceSummary
+        };
     }
 
 
@@ -1199,25 +1179,39 @@ export class PurchaseOrderService {
 
             advanceSummary,
 
+            orderType: po.orderType,
+
+            subtotalAmount: Number(po.subtotalAmount),
+            cgstAmount: Number(po.cgstAmount),
+            sgstAmount: Number(po.sgstAmount),
+            igstAmount: Number(po.igstAmount),
+            grandTotal: Number(po.grandTotal),
+
             items:
                 po.items.map(item => ({
 
                     purchaseOrderItemId:
                         item.id,
 
+                    assetName:
+                        item.assetName,
+
+                    ledgerId:
+                        item.ledgerId,
+
                     productId:
                         item.productId,
 
                     productName:
-                        item.product.name,
+                        item.assetName || item.product?.name,
 
                     hsnNo:
-                        item.product.hsnNo,
+                        item.product?.hsnNo || null,
 
                     gstPercent:
                         Number(
                             item.gstPercent ||
-                            item.product.applicableGST ||
+                            item.product?.applicableGST ||
                             0
                         ),
 

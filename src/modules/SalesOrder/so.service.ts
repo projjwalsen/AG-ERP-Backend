@@ -1,5 +1,4 @@
 import {
-    JournalDirection,
     OrderLineType,
     Prisma,
     ProductUnit,
@@ -12,8 +11,7 @@ import { RBACService } from "../rbac/rbac.service";
 import { SalesOrderRenderer } from "../../core/utils/SORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
-import { LedgerService } from "../accounting/ledger/ledger.service";
-import { postApprovedAssetJournal, resolveAssetLedger } from "../accounting/asset-order";
+import { resolveAssetLedger } from "../accounting/asset-order";
 
 /* ============================================================
  * TYPES
@@ -570,32 +568,6 @@ export class SalesOrderService {
                         includeSalesOrderDetails
                 });
 
-                if (orderType === OrderLineType.ASSET) {
-                    const customerLedger = await LedgerService.getOrCreateCustomerLedger(
-                        tx,
-                        payload.branchId,
-                        payload.agencyId
-                    );
-                    for (const item of created.items) {
-                        if (!item.ledgerId || !item.assetName) continue;
-                        const journal = await postApprovedAssetJournal(tx, {
-                            branchId: payload.branchId,
-                            agencyId: payload.agencyId,
-                            actorId: actor.id,
-                            assetLedgerId: item.ledgerId,
-                            assetLedgerName: item.ledger?.name || item.assetName,
-                            counterLedgerId: customerLedger.id,
-                            amount: Number(item.totalAmount),
-                            direction: JournalDirection.INWARD,
-                            remarks: `Asset ${item.assetName} on sales order ${created.soNo}`,
-                        });
-                        await tx.salesOrderItem.update({
-                            where: { id: item.id },
-                            data: { journalId: journal.id }
-                        });
-                    }
-                }
-
                 return tx.salesOrder.findUnique({
                     where: { id: created.id },
                     include: includeSalesOrderDetails
@@ -642,13 +614,15 @@ export class SalesOrderService {
             if (price < 0) {
                 throw new ApiError(`Selling price cannot be negative for ${assetName}`, 400);
             }
+            const gstPercent = money(item.gstPercent || 0);
+            if (gstPercent < 0) {
+                throw new ApiError(`GST percent cannot be negative for ${assetName}`, 400);
+            }
 
             const resolved = await resolveAssetLedger(tx, {
+                assetName,
                 groupId: item.groupId,
                 subGroupId: item.subGroupId,
-                ledgerType: item.ledgerType,
-                ledgerId: item.ledgerId,
-                ledgerName: item.ledgerName,
             }, actor.id, branchId);
 
             prepared.push({
@@ -660,6 +634,7 @@ export class SalesOrderService {
                 quantity: qty,
                 unit: ProductUnit.NOS,
                 sellingPrice: price,
+                gstPercent,
                 totalAmount: money(qty * price),
             });
         }
@@ -886,7 +861,12 @@ export class SalesOrderService {
             so.branchId
         );
 
-        return so;
+        const advanceSummary = await TransactionService.getOrderAdvanceSummary(so, "SO");
+
+        return {
+            ...so,
+            advanceSummary
+        };
     }
 
 
@@ -1155,25 +1135,39 @@ export class SalesOrderService {
 
             advanceSummary,
 
+            orderType: so.orderType,
+
+            subtotalAmount: Number(so.subtotalAmount),
+            cgstAmount: Number(so.cgstAmount),
+            sgstAmount: Number(so.sgstAmount),
+            igstAmount: Number(so.igstAmount),
+            grandTotal: Number(so.grandTotal),
+
             items:
                 so.items.map(item => ({
 
                     salesOrderItemId:
                         item.id,
 
+                    assetName:
+                        item.assetName,
+
+                    ledgerId:
+                        item.ledgerId,
+
                     productId:
                         item.productId,
 
                     productName:
-                        item.product.name,
+                        item.assetName || item.product?.name,
 
                     hsnNo:
-                        item.product.hsnNo,
+                        item.product?.hsnNo || null,
 
                     gstPercent:
                         Number(
                             item.gstPercent ||
-                            item.product.applicableGST ||
+                            item.product?.applicableGST ||
                             0
                         ),
 

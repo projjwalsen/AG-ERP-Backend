@@ -1,4 +1,16 @@
-import { OutstandingType, ProductUnit, VoucherType, Prisma } from "@prisma/client";
+import {
+    JournalDirection,
+    TransactionDirection,
+    JournalGroupType,
+    JournalHeadKind,
+    JournalHeadType,
+    JournalStatus,
+    OutstandingType,
+    PaymentMode,
+    ProductUnit,
+    VoucherType,
+    Prisma
+} from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
@@ -144,6 +156,7 @@ type createPurchasePayload = {
     tcsPercent?: number | null;
     tcsAmount?: number | null;
     tcsCategoryId?: string | null;
+    applyAdvance?: boolean | string | number | null;
     transport?: PurchaseTransportPayload;
 
     items: PurchaseItemPayload[];
@@ -585,6 +598,7 @@ export class PurchaseService {
         const purchase = await prisma.purchase.create({
             data:{
                 purchaseOrderId: payload.purchaseOrderId || null,
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
 
                 agencyId: payload.agencyId,
 
@@ -986,6 +1000,17 @@ export class PurchaseService {
                 purchase.grandTotal
             ),
 
+            advanceAdjustment: await TransactionService.describeInvoiceAdvance({
+                status: purchase.status,
+                applyAdvance: purchase.applyAdvance === true,
+                invoiceTotal: Number(purchase.grandTotal),
+                agencyId: purchase.agencyId,
+                branchId: purchase.branchId,
+                direction: TransactionDirection.OUTWARD,
+                purchaseOrderId: purchase.purchaseOrderId,
+                purchaseId: purchase.id
+            }),
+
             items: purchase.items.map((item) => ({
                 ...item,
 
@@ -1168,10 +1193,6 @@ export class PurchaseService {
         if (!payload.agencyId || !payload.branchId || !payload.invoiceNo?.trim()) {
             throw new ApiError("Missing required purchase fields", 400);
         }
-        if (!payload.items?.length) {
-            throw new ApiError("Send each asset with its GST percent", 400);
-        }
-
         const normalizedInvoiceNo = payload.invoiceNo.trim().toUpperCase();
         const order = await prisma.purchaseOrder.findUnique({
             where: { id: payload.purchaseOrderId },
@@ -1214,11 +1235,15 @@ export class PurchaseService {
         let totalGSTAmount = 0;
         const used = new Set<string>();
         const processedItems = [];
+        const requested = payload.items?.length
+            ? payload.items
+            : order.items.map(row => ({ purchaseOrderItemId: row.id }));
 
-        for (const [index, item] of payload.items.entries()) {
+        for (const [index, item] of requested.entries()) {
+            const namedAsset = "assetName" in item ? item.assetName : undefined;
             const source = order.items.find(row =>
                 (item.purchaseOrderItemId && row.id === item.purchaseOrderItemId) ||
-                (item.assetName && row.assetName?.toLowerCase() === item.assetName.trim().toLowerCase())
+                (namedAsset && row.assetName?.toLowerCase() === namedAsset.trim().toLowerCase())
             );
             if (!source?.assetName || !source.ledgerId) {
                 throw new ApiError(`Asset on line ${index + 1} is not on this purchase order`, 400);
@@ -1230,7 +1255,7 @@ export class PurchaseService {
 
             const quantity = Number(source.quantity);
             const purchasePrice = Number(source.purchasePrice);
-            const gstPercent = Number(item.gstPercent ?? 0);
+            const gstPercent = Number(source.gstPercent || 0);
             if (quantity <= 0) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
             if (purchasePrice < 0) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
             if (!Number.isFinite(gstPercent) || gstPercent < 0) {
@@ -1266,10 +1291,13 @@ export class PurchaseService {
 
         const roundOffAmount = payload.roundOffAmount ?? 0;
         const grandTotal = money(subTotalAmount + totalGSTAmount + roundOffAmount);
+        const tds = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TDS");
+        const tcs = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TCS");
 
-        return prisma.purchase.create({
+        const purchase = await prisma.purchase.create({
             data: {
                 purchaseOrderId: order.id,
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
                 agencyId: payload.agencyId,
                 branchId: payload.branchId,
                 invoiceNo: normalizedInvoiceNo,
@@ -1286,6 +1314,14 @@ export class PurchaseService {
                 totalGSTAmount,
                 roundOffAmount,
                 grandTotal,
+                isTdsApplicable: tds.applicable,
+                tdsPercent: tds.applicable ? tds.percent : null,
+                tdsAmount: tds.applicable ? tds.amount : null,
+                tdsCategoryId: tds.applicable ? tds.categoryId : null,
+                isTcsApplicable: tcs.applicable,
+                tcsPercent: tcs.applicable ? tcs.percent : null,
+                tcsAmount: tcs.applicable ? tcs.amount : null,
+                tcsCategoryId: tcs.applicable ? tcs.categoryId : null,
                 remarks: payload.remarks?.trim() || null,
                 path: payload.path,
                 createdById: actor.id,
@@ -1306,6 +1342,66 @@ export class PurchaseService {
                 }
             }
         });
+
+        await this.createTaxCompanionJournals(actor, purchase, {
+            ...payload,
+            isTdsApplicable: tds.applicable,
+            tdsAmount: tds.amount,
+            tdsCategoryId: tds.categoryId,
+            isTcsApplicable: tcs.applicable,
+            tcsAmount: tcs.amount,
+            tcsCategoryId: tcs.categoryId
+        });
+
+        return purchase;
+    }
+
+    private static async resolveAssetPurchaseTds(
+        payload: createPurchasePayload,
+        taxableAmount: number,
+        kind: "TDS" | "TCS"
+    ) {
+        const requested = kind === "TDS"
+            ? Boolean(payload.isTdsApplicable) || Number(payload.tdsPercent) > 0 || Number(payload.tdsAmount) > 0
+            : Boolean(payload.isTcsApplicable) || Number(payload.tcsPercent) > 0 || Number(payload.tcsAmount) > 0;
+        if (!requested) {
+            return { applicable: false, percent: null as number | null, amount: null as number | null, categoryId: null as string | null };
+        }
+
+        const percent = Number(kind === "TDS" ? payload.tdsPercent : payload.tcsPercent) || 0;
+        let amount = Number(kind === "TDS" ? payload.tdsAmount : payload.tcsAmount) || 0;
+        if (!(amount > 0) && percent > 0) {
+            amount = Math.round(taxableAmount * percent) / 100;
+        }
+        let categoryId = (kind === "TDS" ? payload.tdsCategoryId : payload.tcsCategoryId) ?? null;
+        if (!categoryId && amount > 0) {
+            const category = await prisma.journalCategory.findFirst({
+                where: {
+                    isActive: true,
+                    journalHeadId: { not: null },
+                    OR: kind === "TDS"
+                        ? [
+                            { isTdsApplicable: true },
+                            { name: { contains: "tds", mode: "insensitive" } }
+                        ]
+                        : [
+                            { isTcsApplicable: true },
+                            { name: { contains: "tcs", mode: "insensitive" } }
+                        ]
+                },
+                orderBy: { name: "asc" }
+            });
+            categoryId = category?.id ?? null;
+        }
+        if (amount > 0 && !categoryId) {
+            throw new ApiError(`Select a ${kind} ledger for this purchase`, 400);
+        }
+        return {
+            applicable: amount > 0,
+            percent: percent || null,
+            amount: amount > 0 ? amount : null,
+            categoryId
+        };
     }
 
     static async approvePurchase(
@@ -1534,10 +1630,14 @@ export class PurchaseService {
             await TransactionService.applyOrderAdvancesToInvoice(tx, {
                 purchaseId: lockedPurchase.id,
                 purchaseOrderId: lockedPurchase.purchaseOrderId,
-                invoiceTotal
+                agencyId: lockedPurchase.agencyId,
+                branchId: lockedPurchase.branchId,
+                invoiceTotal,
+                applyAdvance: lockedPurchase.applyAdvance === true
             });
 
-            await LedgerService.postPurchaseApproval(tx, lockedPurchase.id);
+            const voucher = await LedgerService.postPurchaseApproval(tx, lockedPurchase.id);
+            await this.showAssetPurchaseInJournals(tx, lockedPurchase, voucher, actor);
 
             return lockedPurchase;
         });
@@ -1551,6 +1651,85 @@ export class PurchaseService {
         }
 
         return approvedPurchase;
+    }
+
+    private static async showAssetPurchaseInJournals(
+        tx: Prisma.TransactionClient,
+        purchase: {
+            id: string;
+            invoiceNo: string;
+            branchId: string;
+            agencyId: string;
+            invoiceDate: Date | null;
+            items: { productId: string | null; ledgerId: string | null; assetName: string | null }[];
+        },
+        voucher: { id: string } | null,
+        actor: { id: string }
+    ) {
+        const assetLedgerIds = new Set(
+            purchase.items
+                .filter(item => item.ledgerId && !item.productId)
+                .map(item => item.ledgerId as string)
+        );
+        if (assetLedgerIds.size === 0 || !voucher?.id) return;
+
+        const lines = await tx.ledgerEntry.findMany({
+            where: { voucherId: voucher.id },
+            include: { ledger: true }
+        });
+
+        for (const line of lines) {
+            const isAsset = assetLedgerIds.has(line.ledgerId) && line.entryType === "DEBIT";
+            const isGst = line.ledger.category === "GST" && line.entryType === "DEBIT";
+            if ((!isAsset && !isGst) || Number(line.amount) <= 0) continue;
+
+            let head = await tx.journalHead.findFirst({
+                where: { ledgerId: line.ledgerId, isActive: true }
+            });
+            if (!head) {
+                head = await tx.journalHead.create({
+                    data: {
+                        name: line.ledger.name,
+                        headType: JournalHeadKind.PARENT,
+                        type: JournalHeadType.OUTWARD,
+                        groupType: JournalGroupType.ASSET,
+                        ledgerId: line.ledgerId,
+                        isActive: true
+                    }
+                });
+            }
+
+            const remarks = isAsset
+                ? `Asset ${purchase.items.find(item => item.ledgerId === line.ledgerId)?.assetName || line.ledger.name} for invoice ${purchase.invoiceNo}`
+                : `GST ${line.ledger.name} for invoice ${purchase.invoiceNo}`;
+
+            const existing = await tx.journal.findFirst({
+                where: {
+                    branchId: purchase.branchId,
+                    journalHeadId: head.id,
+                    remarks
+                }
+            });
+            if (existing) continue;
+
+            await tx.journal.create({
+                data: {
+                    branchId: purchase.branchId,
+                    agencyId: purchase.agencyId,
+                    journalHeadId: head.id,
+                    amount: line.amount,
+                    direction: JournalDirection.OUTWARD,
+                    paymentMode: PaymentMode.OFFLINE,
+                    remarks,
+                    journalDate: purchase.invoiceDate ?? new Date(),
+                    status: JournalStatus.APPROVED,
+                    createdById: actor.id,
+                    approvedById: actor.id,
+                    approvedAt: new Date(),
+                    voucherId: voucher.id
+                }
+            });
+        }
     }
 
     static async rejectPurchase(
@@ -1883,7 +2062,11 @@ export class PurchaseService {
 
                     roundOffAmount,
 
-                    grandTotal
+                    grandTotal,
+
+                    ...(payload.applyAdvance !== undefined
+                        ? { applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance) }
+                        : {})
 
                 }
             });

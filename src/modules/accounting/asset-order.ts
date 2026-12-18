@@ -15,11 +15,9 @@ import { ApiError } from "../../core/middleware/errorHandler";
 import { LedgerService } from "./ledger/ledger.service";
 
 export type AssetLedgerInput = {
+    assetName: string;
     groupId?: string;
     subGroupId?: string | null;
-    ledgerType?: string;
-    ledgerId?: string | null;
-    ledgerName?: string | null;
 };
 
 const ledgerCode = (groupId: string, name: string) => {
@@ -31,74 +29,74 @@ const ledgerCode = (groupId: string, name: string) => {
     return `ASSET_${groupId.slice(0, 8)}_${slug || "LEDGER"}`.slice(0, 60);
 };
 
+async function groupPath(tx: Prisma.TransactionClient, groupId: string) {
+    const names: string[] = [];
+    let currentId: string | null = groupId;
+    const seen = new Set<string>();
+    while (currentId && !seen.has(currentId)) {
+        seen.add(currentId);
+        const row: { name: string; parentId: string | null } | null = await tx.ledgerGroup.findUnique({
+            where: { id: currentId },
+            select: { name: true, parentId: true }
+        });
+        if (!row) break;
+        names.unshift(row.name);
+        currentId = row.parentId;
+    }
+    return names.join(" / ");
+}
+
 export async function resolveAssetLedger(
     tx: Prisma.TransactionClient,
     input: AssetLedgerInput,
     actorId: string,
     branchId: string
 ) {
-    if (!input.groupId) {
-        throw new ApiError("Ledger group is required for an asset", 400);
+    const selectedId = input.subGroupId || input.groupId;
+    if (!selectedId) {
+        throw new ApiError("Select a sub group such as Fixed Assets / Computers", 400);
     }
 
-    const group = await tx.ledgerGroup.findUnique({
-        where: { id: input.groupId }
+    const subGroup = await tx.ledgerGroup.findUnique({
+        where: { id: selectedId }
     });
-    if (!group) {
-        throw new ApiError("Ledger group not found", 404);
+    if (!subGroup) {
+        throw new ApiError("Sub group not found", 404);
     }
-    if (group.parentId) {
-        throw new ApiError("Select a main group. Put the child under sub group", 400);
+    if (!subGroup.parentId) {
+        throw new ApiError("Select a sub group such as Fixed Assets / Computers", 400);
     }
 
-    let targetGroupId = group.id;
-    if (input.subGroupId) {
-        const subGroup = await tx.ledgerGroup.findUnique({
-            where: { id: input.subGroupId }
-        });
-        if (!subGroup || subGroup.parentId !== group.id) {
-            throw new ApiError("Sub group does not belong to the selected group", 400);
+    const path = await groupPath(tx, subGroup.id);
+    const assetName = input.assetName.trim();
+    if (!assetName) {
+        throw new ApiError("Asset name is required", 400);
+    }
+
+    const existing = await tx.ledger.findFirst({
+        where: {
+            groupId: subGroup.id,
+            name: { equals: assetName, mode: "insensitive" },
+            isActive: true
         }
-        targetGroupId = subGroup.id;
-    }
-
-    const ledgerType = String(input.ledgerType || "").trim() as LedgerType;
-    if (!Object.values(LedgerType).includes(ledgerType)) {
-        throw new ApiError("A valid ledger type is required for an asset", 400);
-    }
-
-    if (input.ledgerId) {
-        const ledger = await tx.ledger.findUnique({
-            where: { id: input.ledgerId }
-        });
-        if (!ledger || !ledger.isActive) {
-            throw new ApiError("Selected ledger was not found", 404);
-        }
-        if (ledger.groupId !== targetGroupId) {
-            throw new ApiError("Selected ledger is not under the selected group", 400);
-        }
-        if (ledger.category !== ledgerType) {
-            throw new ApiError("Selected ledger type does not match the ledger", 400);
-        }
-        return { ledger, ledgerType, groupId: group.id, subGroupId: input.subGroupId || null };
-    }
-
-    const ledgerName = input.ledgerName?.trim();
-    if (!ledgerName) {
-        throw new ApiError("Select a ledger or enter a new ledger name", 400);
-    }
-
-    const ledger = await LedgerService.getOrCreateLedger(tx, {
-        code: ledgerCode(targetGroupId, ledgerName),
-        name: ledgerName,
-        category: ledgerType,
-        groupId: targetGroupId,
+    });
+    const ledger = existing || await LedgerService.getOrCreateLedger(tx, {
+        code: ledgerCode(subGroup.id, assetName),
+        name: assetName,
+        category: LedgerType.JOURNAL,
+        groupId: subGroup.id,
         nature: LedgerNature.DEBIT,
         branchId,
         createdById: actorId,
     });
 
-    return { ledger, ledgerType, groupId: group.id, subGroupId: input.subGroupId || null };
+    return {
+        ledger,
+        ledgerType: LedgerType.JOURNAL,
+        groupId: subGroup.parentId,
+        subGroupId: subGroup.id,
+        groupPath: path
+    };
 }
 
 export async function postApprovedAssetJournal(

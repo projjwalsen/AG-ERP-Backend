@@ -647,6 +647,13 @@ model Purchase {
 
   grandTotal Decimal @default(0.00) @db.Decimal(18, 2)
 
+  /**
+   * When true, approved advance payments for this vendor are adjusted
+   * against the invoice on approval. The balance stays payable through
+   * the normal payment modes.
+   */
+  applyAdvance Boolean @default(false)
+
   isTdsApplicable Boolean?
   tdsPercent      Decimal? @db.Decimal(5, 2)
   tdsAmount       Decimal? @db.Decimal(18, 2)
@@ -875,6 +882,13 @@ model Sale {
   totalIGSTAmount Decimal @default(0.00) @db.Decimal(18, 2)
 
   grandTotal Decimal @default(0.00) @db.Decimal(18, 2)
+
+  /**
+   * When true, approved advance receipts for this customer are adjusted
+   * against the invoice on approval. The balance stays collectable through
+   * the normal payment modes.
+   */
+  applyAdvance Boolean @default(false)
 
   createdById String?
   createdBy   User?   @relation("SaleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)

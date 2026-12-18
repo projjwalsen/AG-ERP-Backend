@@ -1,4 +1,4 @@
-import { OutstandingType, ProductUnit } from "@prisma/client";
+import { OutstandingType, ProductUnit, TransactionDirection } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
@@ -149,6 +149,7 @@ type CreateSalesPayload = {
     tcsPercent?: number | null;
     tcsAmount?: number;
     tcsCategoryId?: string | null;
+    applyAdvance?: boolean | string | number | null;
     voucherDate?: string;
     approvedAt?: string;
 
@@ -449,10 +450,6 @@ export class SalesService {
         if (!payload.agencyId || !payload.branchId) {
             throw new ApiError("Agency and branch are required", 400);
         }
-        if (!payload.items?.length) {
-            throw new ApiError("Send each asset with its GST percent", 400);
-        }
-
         const order = await prisma.salesOrder.findUnique({
             where: { id: payload.salesOrderId },
             include: { items: true }
@@ -486,11 +483,15 @@ export class SalesService {
         let totalGSTAmount = 0;
         const used = new Set<string>();
         const processedItems = [];
+        const requested = payload.items?.length
+            ? payload.items
+            : order.items.map(row => ({ salesOrderItemId: row.id }));
 
-        for (const [index, item] of payload.items.entries()) {
+        for (const [index, item] of requested.entries()) {
+            const namedAsset = "assetName" in item ? item.assetName : undefined;
             const source = order.items.find(row =>
                 (item.salesOrderItemId && row.id === item.salesOrderItemId) ||
-                (item.assetName && row.assetName?.toLowerCase() === item.assetName.trim().toLowerCase())
+                (namedAsset && row.assetName?.toLowerCase() === namedAsset.trim().toLowerCase())
             );
             if (!source?.assetName || !source.ledgerId) {
                 throw new ApiError(`Asset on line ${index + 1} is not on this sales order`, 400);
@@ -502,7 +503,7 @@ export class SalesService {
 
             const quantity = Number(source.quantity);
             const sellingPrice = Number(source.sellingPrice);
-            const gstPercent = Number(item.gstPercent ?? 0);
+            const gstPercent = Number(source.gstPercent || 0);
             if (quantity <= 0) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
             if (sellingPrice < 0) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
             if (!Number.isFinite(gstPercent) || gstPercent < 0) {
@@ -552,6 +553,7 @@ export class SalesService {
         return prisma.sale.create({
             data: {
                 salesOrderId: order.id,
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
                 agencyId: payload.agencyId,
                 branchId: payload.branchId,
                 invoiceNo,
@@ -1079,6 +1081,10 @@ export class SalesService {
 
                 branchId: payload.branchId,
 
+                salesOrderId: payload.salesOrderId || null,
+
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
+
                 invoiceNo,
 
                 invoiceDate:
@@ -1459,7 +1465,17 @@ export class SalesService {
 
         return {
             ...safeSale,
-            ...attachmentPublicMeta(sale)
+            ...attachmentPublicMeta(sale),
+            advanceAdjustment: await TransactionService.describeInvoiceAdvance({
+                status: sale.status,
+                applyAdvance: sale.applyAdvance === true,
+                invoiceTotal: Number(sale.grandTotal),
+                agencyId: sale.agencyId,
+                branchId: sale.branchId,
+                direction: TransactionDirection.INWARD,
+                salesOrderId: sale.salesOrderId,
+                saleId: sale.id
+            })
         };
     }
 
@@ -1991,7 +2007,10 @@ export class SalesService {
             await TransactionService.applyOrderAdvancesToInvoice(tx, {
                 saleId: lockedSale.id,
                 salesOrderId: lockedSale.salesOrderId,
-                invoiceTotal
+                agencyId: lockedSale.agencyId,
+                branchId: lockedSale.branchId,
+                invoiceTotal,
+                applyAdvance: lockedSale.applyAdvance === true
             });
 
             await LedgerService.postSaleApproval(tx, lockedSale.id);
@@ -2405,6 +2424,10 @@ export class SalesService {
                         payload.modeOfPayment !== undefined
                             ? payload.modeOfPayment.trim()
                             : undefined,
+
+                    ...(payload.applyAdvance !== undefined
+                        ? { applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance) }
+                        : {}),
 
                     referenceNo:
                         payload.referenceNo !== undefined

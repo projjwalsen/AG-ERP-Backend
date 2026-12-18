@@ -6671,10 +6671,36 @@ export class LedgerService {
             })
             : null;
 
-        const vendorAmount =
-            assetOrder?.orderType === "ASSET"
-                ? money(Number(purchase.grandTotal) - Number(purchase.subtotalAmount))
-                : Number(purchase.grandTotal);
+        const assetPurchase = assetOrder?.orderType === "ASSET";
+        const vendorAmount = Number(purchase.grandTotal);
+        const assetDebits: VoucherEntryPayload[] = [];
+        if (assetPurchase) {
+            const assetItems = await tx.purchaseItem.findMany({
+                where: { purchaseId: purchase.id }
+            });
+            const byLedger = new Map<string, { amount: number; name: string }>();
+            for (const item of assetItems) {
+                if (!item.ledgerId) {
+                    throw new ApiError("Asset purchase line has no ledger", 400);
+                }
+                const current = byLedger.get(item.ledgerId) || {
+                    amount: 0,
+                    name: item.assetName || "Asset"
+                };
+                current.amount = money(current.amount + Number(item.taxableAmount));
+                byLedger.set(item.ledgerId, current);
+            }
+            for (const [ledgerId, row] of byLedger) {
+                if (row.amount <= 0) continue;
+                assetDebits.push({
+                    ledgerId,
+                    entryType: EntryType.DEBIT,
+                    amount: row.amount,
+                    branchId: purchase.branchId,
+                    narration: `Invoice:${purchase.invoiceNo} ${row.name}`
+                });
+            }
+        }
 
         const gstEntries: VoucherEntryPayload[] = [];
 
@@ -6743,14 +6769,6 @@ export class LedgerService {
         //     diff: money(debit - credit)
         // });
 
-        if (
-            assetOrder?.orderType === "ASSET" &&
-            money(vendorAmount) === 0 &&
-            money(roundOff) === 0
-        ) {
-            return null;
-        }
-
         return this.createVoucher({
             voucherType:
                 purchase.voucherType ?? VoucherType.PURCHASE,
@@ -6768,8 +6786,8 @@ export class LedgerService {
 
             entries: [
 
-                ...(assetOrder?.orderType === "ASSET"
-                    ? []
+                ...(assetPurchase
+                    ? assetDebits
                     : [{
                         ledgerId: purchaseLedger.id,
                         entryType: EntryType.DEBIT,
@@ -6907,17 +6925,34 @@ export class LedgerService {
             });
         }
 
-        const customerAmount = assetSale
-            ? money(Number(sale.grandTotal) - Number(sale.subTotalAmount))
-            : Number(sale.grandTotal);
-
-        if (
-            assetSale &&
-            money(customerAmount) === 0 &&
-            money(roundOff) === 0 &&
-            money(tcsAmount) === 0
-        ) {
-            return null;
+        const customerAmount = Number(sale.grandTotal);
+        const assetCredits: VoucherEntryPayload[] = [];
+        if (assetSale) {
+            const assetItems = await tx.salesItem.findMany({
+                where: { saleId: sale.id }
+            });
+            const byLedger = new Map<string, { amount: number; name: string }>();
+            for (const item of assetItems) {
+                if (!item.ledgerId) {
+                    throw new ApiError("Asset sale line has no ledger", 400);
+                }
+                const current = byLedger.get(item.ledgerId) || {
+                    amount: 0,
+                    name: item.assetName || "Asset"
+                };
+                current.amount = money(current.amount + Number(item.taxableAmount));
+                byLedger.set(item.ledgerId, current);
+            }
+            for (const [ledgerId, row] of byLedger) {
+                if (row.amount <= 0) continue;
+                assetCredits.push({
+                    ledgerId,
+                    entryType: EntryType.CREDIT,
+                    amount: row.amount,
+                    branchId: sale.branchId,
+                    narration: `Invoice:${sale.invoiceNo} ${row.name}`
+                });
+            }
         }
 
         return this.createVoucher({
@@ -6945,7 +6980,7 @@ export class LedgerService {
                     }]),
 
                 ...(assetSale
-                    ? []
+                    ? assetCredits
                     : [{
                         ledgerId: salesLedger.id,
                         entryType: EntryType.CREDIT,

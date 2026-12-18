@@ -39,6 +39,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         } = req.body;
@@ -80,6 +81,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
 
             bankAccountId,
             salesOrderId,
+            applyAdvance,
 
         items
         });
@@ -207,6 +209,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         } = req.body;
@@ -240,6 +243,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         });

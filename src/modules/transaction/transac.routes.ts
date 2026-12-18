@@ -251,6 +251,12 @@ router.post(
     TransactionController.createAdvanceTransaction
 );
 
+router.get(
+    "/advances/applicable",
+    checkPermission("TRANSACTION:VIEW"),
+    TransactionController.previewApplicableAdvances
+);
+
 
 /**
  * @openapi
