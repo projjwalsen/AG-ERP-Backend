@@ -6,6 +6,8 @@ import {
     calculateTrialBalanceAmounts,
     effectiveMovementStart,
     hasTrialBalanceActivity,
+    keepBankAccountTrialBalanceRow,
+    ledgerNameMatchesBankAccount,
     resolveTrialBalancePeriod,
     sumTrialBalanceEntryGroups
 } from "./trial-balance.utils";
@@ -177,6 +179,38 @@ test("entry aggregation keeps debit and credit turnover separate", () => {
         debit: 20,
         credit: 20
     });
+});
+
+test("a selected bank account stays on the trial balance", () => {
+    assert.equal(
+        ledgerNameMatchesBankAccount("BOM CA 60435349267", "60435349267"),
+        true
+    );
+    assert.equal(
+        ledgerNameMatchesBankAccount("Bank of Maharashtra", "IMPORT-BOM-47FDC8AA"),
+        false
+    );
+    assert.equal(
+        keepBankAccountTrialBalanceRow(
+            { account: "HDFC Bank - 502000123456789", ledgerCode: "SOMETHING" },
+            ["502000123456789"]
+        ),
+        true
+    );
+    assert.equal(
+        keepBankAccountTrialBalanceRow(
+            { account: "Extra imported bank", ledgerCode: "BANK-ACCOUNT-MH-ABCDEF12" },
+            []
+        ),
+        true
+    );
+    assert.equal(
+        keepBankAccountTrialBalanceRow(
+            { account: "Extra imported bank", ledgerCode: "JRNIMP-BANK" },
+            ["60435349267"]
+        ),
+        false
+    );
 });
 
 test("voucher totals must balance to the cent", () => {

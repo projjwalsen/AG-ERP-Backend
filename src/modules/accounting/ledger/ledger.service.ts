@@ -34,6 +34,11 @@ import {
     TALLY_BANK_ACCOUNT_ALLOWLIST,
     TALLY_BANK_ACCOUNT_BRANCH_ID
 } from "../../reports/tally-bank-accounts.allowlist";
+import {
+    isOperationalBankLedgerCode,
+    keepBankAccountTrialBalanceRow,
+    ledgerNameMatchesBankAccount
+} from "../../reports/trial-balance.utils";
 
 type DbClient = any;
 type TaxKind = "CGST" | "SGST" | "IGST";
@@ -1416,6 +1421,12 @@ export class LedgerService {
         };
 
         const restrictBankNames = branch.id === TALLY_BANK_ACCOUNT_BRANCH_ID;
+        const operationalBankAccountNumbers = restrictBankNames
+            ? (await prisma.bankAccount.findMany({
+                where: { branchId: branch.id, isActive: true },
+                select: { accountNumber: true }
+            })).map(account => account.accountNumber)
+            : [];
         const fundGroupIds = ledgerGroups
             .filter(group => sectionFor(group.id))
             .map(group => group.id);
@@ -1442,6 +1453,10 @@ export class LedgerService {
                 restrictBankNames &&
                 !TALLY_BANK_ACCOUNT_ALLOWLIST.has(
                     normalizeTallyBankAccountName(ledger.name)
+                ) &&
+                !keepBankAccountTrialBalanceRow(
+                    { account: ledger.name, ledgerCode: ledger.code },
+                    operationalBankAccountNumbers
                 )
             ) {
                 return false;
@@ -5283,6 +5298,36 @@ export class LedgerService {
         });
     }
 
+    private static async resolveVisibleBankAccountsGroupId(client: DbClient) {
+        const groups = await client.ledgerGroup.findMany({
+            select: { id: true, code: true, name: true, parentId: true }
+        });
+        const currentAssetIds = new Set(
+            groups
+                .filter((group: { name: string }) => headingKey(group.name) === "currentassets")
+                .map((group: { id: string }) => group.id)
+        );
+        const candidates = groups.filter((group: {
+            name: string;
+            code: string;
+            parentId: string | null;
+        }) =>
+            Boolean(group.parentId) &&
+            currentAssetIds.has(group.parentId) &&
+            (headingKey(group.name) === "bankaccounts" || group.code === "BANK_ACCOUNTS")
+        );
+        const preferred = candidates.find((group: { code: string }) =>
+            group.code === "BANK_ACCOUNTS"
+        ) || candidates[0];
+        return preferred?.id as string | undefined;
+    }
+
+    /**
+     * Post a receipt or payment onto the bank the user selected.
+     * When that account number is already a Bank Accounts ledger, the
+     * movement is added there. Otherwise a ledger is created under the
+     * visible Bank Accounts group.
+     */
     private static async getBankAccountLedger(
         client: DbClient,
         branchId: string,
@@ -5296,18 +5341,60 @@ export class LedgerService {
             return this.getBankLedger(client, branchId);
         }
 
+        const groups = await client.ledgerGroup.findMany({
+            select: { id: true, code: true, name: true }
+        });
+        const bankGroupIds = groups
+            .filter((group: { name: string; code: string }) =>
+                headingKey(group.name) === "bankaccounts" || group.code === "BANK_ACCOUNTS"
+            )
+            .map((group: { id: string }) => group.id);
+        if (bankGroupIds.length > 0) {
+            const ledgers = await client.ledger.findMany({
+                where: {
+                    branchId,
+                    isActive: true,
+                    groupId: { in: bankGroupIds }
+                }
+            });
+            const matches = ledgers.filter((ledger: { name: string }) =>
+                ledgerNameMatchesBankAccount(ledger.name, bankAccount.accountNumber)
+            );
+            const existing = matches.find((ledger: { code: string }) =>
+                !isOperationalBankLedgerCode(ledger.code)
+            ) || matches[0];
+            if (existing) return existing;
+        }
+
         const branchCode = await this.getBranchCode(client, branchId);
         const bankName = String(bankAccount.bankName || "Bank Account")
             .replace(/\s+/g, " ")
             .trim();
-
-        return this.getOrCreateLedger(client, {
+        const accountNumber = String(bankAccount.accountNumber || "")
+            .replace(/\s+/g, " ")
+            .trim();
+        const visibleGroupId = await this.resolveVisibleBankAccountsGroupId(client);
+        const name = accountNumber ? `${bankName} - ${accountNumber}` : bankName;
+        const ledger = await this.getOrCreateLedger(client, {
             code: `BANK-ACCOUNT-${branchCode}-${bankAccount.id.substring(0, 8).toUpperCase()}`,
-            name: bankName,
+            name,
             category: LedgerType.BANK,
             groupCode: "BANK_ACCOUNTS",
+            groupId: visibleGroupId,
             nature: LedgerNature.DEBIT,
             branchId
+        });
+
+        const placedOnVisibleGroup = !visibleGroupId || ledger.groupId === visibleGroupId;
+        const nameHasAccount = !accountNumber || String(ledger.name).includes(accountNumber);
+        if (placedOnVisibleGroup && nameHasAccount) return ledger;
+
+        return client.ledger.update({
+            where: { id: ledger.id },
+            data: {
+                ...(visibleGroupId ? { groupId: visibleGroupId } : {}),
+                name
+            }
         });
     }
 

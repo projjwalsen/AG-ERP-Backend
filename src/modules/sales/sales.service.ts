@@ -1605,7 +1605,7 @@ export class SalesService {
          * Inventory Deduction
          */
 
-        return prisma.$transaction(async (tx) => {
+        const approvedSale = await prisma.$transaction(async (tx) => {
 
             /**
              * STEP 1:
@@ -1836,7 +1836,17 @@ export class SalesService {
              */
             return lockedSale;
 
-        })
+        });
+
+        if (approvedSale?.invoiceNo && approvedSale.branchId) {
+            await JournalService.approveTaxCompanionsForDocument(
+                actor,
+                approvedSale.invoiceNo,
+                approvedSale.branchId
+            );
+        }
+
+        return approvedSale;
     }
 
     /**

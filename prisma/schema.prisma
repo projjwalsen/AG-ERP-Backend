@@ -266,6 +266,9 @@ model Agency {
   creditLimitEnabled  Boolean @default(false)
   creditLimit         Decimal? @db.Decimal(18, 2)
 
+  isTdsApplicable Boolean?
+  isTcsApplicable Boolean?
+
   ledger                 Ledger[]
   branches               AgencyBranch[]
   purchases              Purchase[]

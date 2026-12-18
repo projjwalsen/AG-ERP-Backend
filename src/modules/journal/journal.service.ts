@@ -2196,5 +2196,35 @@ export class JournalService {
 
     }
 
+    /**
+     * Approves the pending TDS/TCS journals created for a purchase or sale
+     * invoice. Companion remarks are "TDS for {invoiceNo}" / "TCS for {invoiceNo}".
+     */
+    static async approveTaxCompanionsForDocument(
+        actor: any,
+        referenceLabel: string,
+        branchId: string
+    ) {
+        const label = String(referenceLabel || "").trim();
+        if (!label || !branchId) return [];
+
+        const journals = await prisma.journal.findMany({
+            where: {
+                branchId,
+                status: "PENDING",
+                remarks: {
+                    in: [`TDS for ${label}`, `TCS for ${label}`]
+                }
+            },
+            select: { id: true, remarks: true }
+        });
+
+        const approved = [];
+        for (const journal of journals) {
+            approved.push(await this.approveJournal(actor, journal.id));
+        }
+        return approved;
+    }
+
 }
 

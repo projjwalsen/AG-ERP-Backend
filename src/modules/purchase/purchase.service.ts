@@ -1183,7 +1183,7 @@ export class PurchaseService {
         }
         
         /** Inventory Update */
-        return prisma.$transaction(async (tx) => {
+        const approvedPurchase = await prisma.$transaction(async (tx) => {
             const lockedPurchase = await tx.purchase.findUnique({
                 where: {
                     id: purchaseId
@@ -1380,6 +1380,16 @@ export class PurchaseService {
 
             return lockedPurchase;
         });
+
+        if (approvedPurchase?.invoiceNo && approvedPurchase.branchId) {
+            await JournalService.approveTaxCompanionsForDocument(
+                actor,
+                approvedPurchase.invoiceNo,
+                approvedPurchase.branchId
+            );
+        }
+
+        return approvedPurchase;
     }
 
     static async rejectPurchase(

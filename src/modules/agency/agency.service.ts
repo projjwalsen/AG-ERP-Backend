@@ -50,6 +50,8 @@ export type CreateAgencyInput = {
     stateCode: string;
     pinCode: string;
     panNo?: string;
+    isTdsApplicable?: boolean | null;
+    isTcsApplicable?: boolean | null;
 
     creditPeriodEnabled?: boolean;
     creditPeriodDays?: number | null;
@@ -72,6 +74,14 @@ function assertGstinShape(gstin: string, stateCode: string | null) {
         throw new ApiError("GSTIN state code mismatch", 400);
     }
 }
+
+const parseYesNo = (value: unknown): boolean | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    if (value === true || value === "yes" || value === "true" || value === "YES") return true;
+    if (value === false || value === "no" || value === "false" || value === "NO") return false;
+    return null;
+};
 
 
 export class AgencyService {
@@ -179,6 +189,8 @@ export class AgencyService {
                     pinCode: payload.pinCode?.trim(),
                     panNo,
                     ...resolveAgencyCreditTerms(payload, { defaults: true }),
+                    isTdsApplicable: parseYesNo(payload.isTdsApplicable) ?? null,
+                    isTcsApplicable: parseYesNo(payload.isTcsApplicable) ?? null,
 
                     isActive: true,
                 },
@@ -199,6 +211,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     createdAt: true,
                 }
@@ -307,6 +321,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     branches: {
                         select: {
@@ -409,6 +425,8 @@ export class AgencyService {
                 stateCode: true,
                 pinCode: true,
                 panNo: true,
+                isTdsApplicable: true,
+                isTcsApplicable: true,
 
                 isActive: true,
                 createdAt: true,
@@ -589,6 +607,12 @@ export class AgencyService {
                     pinCode: payload.pinCode,
                     panNo,
                     ...resolveAgencyCreditTerms(payload, { defaults: false }),
+                    ...(parseYesNo(payload.isTdsApplicable) !== undefined
+                        ? { isTdsApplicable: parseYesNo(payload.isTdsApplicable) }
+                        : {}),
+                    ...(parseYesNo(payload.isTcsApplicable) !== undefined
+                        ? { isTcsApplicable: parseYesNo(payload.isTcsApplicable) }
+                        : {}),
                 },
                 select: {
                     id: true,
@@ -607,6 +631,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     updatedAt: true,
                 },
