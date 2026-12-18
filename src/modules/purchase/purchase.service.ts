@@ -1280,7 +1280,9 @@ export class PurchaseService {
                 ledgerId: source.ledgerId,
                 batchNo: "ASSET",
                 quantity,
-                unit: ProductUnit.NOS,
+                unit: source.unit === ProductUnit.KG || source.unit === ProductUnit.LTR || source.unit === ProductUnit.NOS
+                    ? source.unit
+                    : ProductUnit.NOS,
                 purchasePrice: money(purchasePrice),
                 taxableAmount,
                 gstPercent,

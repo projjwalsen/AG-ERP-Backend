@@ -13,6 +13,14 @@ import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
 import { resolveAssetLedger } from "../accounting/asset-order";
 
+function orderLineUnit(unit: ProductUnit | undefined, label: string) {
+    if (!unit) return ProductUnit.NOS;
+    if (unit === ProductUnit.KG || unit === ProductUnit.LTR || unit === ProductUnit.NOS) {
+        return unit;
+    }
+    throw new ApiError(`Unit for ${label} must be KG, LTR, or NOS`, 400);
+}
+
 /* ============================================================
  * TYPES
  * ============================================================ */
@@ -632,7 +640,7 @@ export class SalesOrderService {
                 ledgerCategory: resolved.ledgerType,
                 ledgerId: resolved.ledger.id,
                 quantity: qty,
-                unit: ProductUnit.NOS,
+                unit: orderLineUnit(item.unit, assetName),
                 sellingPrice: price,
                 gstPercent,
                 totalAmount: money(qty * price),

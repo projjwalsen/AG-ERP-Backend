@@ -529,7 +529,9 @@ export class SalesService {
                 assetName: source.assetName,
                 ledgerId: source.ledgerId,
                 quantity,
-                unit: ProductUnit.NOS,
+                unit: source.unit === ProductUnit.KG || source.unit === ProductUnit.LTR || source.unit === ProductUnit.NOS
+                    ? source.unit
+                    : ProductUnit.NOS,
                 sellingPrice: money(sellingPrice),
                 taxableAmount,
                 gstPercent,
