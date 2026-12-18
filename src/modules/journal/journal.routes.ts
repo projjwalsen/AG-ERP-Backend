@@ -103,6 +103,7 @@ router.put("/category/:categoryId", checkPermission("JOURNAL:WRITE"), JournalCon
  */
 router.get("/categories", checkPermission("JOURNAL:VIEW"), JournalController.listJournalCategories);
 router.get("/tax-categories", checkPermission("JOURNAL:VIEW"), JournalController.listTaxCategories);
+router.get("/expense-categories", checkPermission("JOURNAL:VIEW"), JournalController.listDirectExpenseCategories);
 
 /**
  * @openapi

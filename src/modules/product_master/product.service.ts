@@ -1,4 +1,4 @@
-import { ProductType, ProductUnit } from "@prisma/client";
+import { ProductType, ProductUnit, ProductUsage } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { convertKGToLTR } from "../../core/utils/density.utils";
@@ -9,6 +9,7 @@ type CreateProductPayload = {
     name: string;
     category: string;
     productType?: ProductType;
+    usageType?: ProductUsage;
     description?: string;
     disclaimer?: string;
 
@@ -114,6 +115,9 @@ export class ProductService {
         const previewLTR = payload.density ? convertKGToLTR(1000, payload.density) : null;
 
         const productType = payload.productType || ProductType.PURCHASED;
+        const usageType = payload.usageType === ProductUsage.WASTAGE
+            ? ProductUsage.WASTAGE
+            : ProductUsage.NORMAL;
 
         const product = await prisma.$transaction(async tx => {
             const product = await tx.product.create({
@@ -122,6 +126,7 @@ export class ProductService {
                     name: payload.name.trim(),
                     category: payload.category.trim(),
                     productType,
+                    usageType,
                     description: payload.description?.trim() || null,
                     disclaimer: payload.disclaimer?.trim() || null,
                     hsnNo: payload.hsnNo,
@@ -141,6 +146,7 @@ export class ProductService {
                     name: true,
                     category: true,
                     productType: true,
+                    usageType: true,
                     description: true,
                     disclaimer: true,
                     baseUnit: true,
@@ -228,6 +234,7 @@ export class ProductService {
                     name: true,
                     category: true,
                     productType: true,
+                    usageType: true,
                     description: true,
                     disclaimer: true,
                     baseUnit: true,
@@ -317,6 +324,7 @@ export class ProductService {
                 name: true,
                 category: true,
                 productType: true,
+                usageType: true,
                 description: true,
                 disclaimer: true,
                 baseUnit: true,
@@ -468,6 +476,13 @@ export class ProductService {
                 name: payload.name?.trim(),
                 category: payload.category?.trim(),
                 productType: payload.productType,
+                ...(payload.usageType
+                    ? {
+                        usageType: payload.usageType === ProductUsage.WASTAGE
+                            ? ProductUsage.WASTAGE
+                            : ProductUsage.NORMAL
+                    }
+                    : {}),
                 description: payload.description?.trim() || null,
                 disclaimer: payload.disclaimer?.trim() || null,
                 baseUnit: payload.baseUnit,
@@ -485,6 +500,7 @@ export class ProductService {
                 name: true,
                 category: true,
                 productType: true,
+                usageType: true,
                 description: true,
                 disclaimer: true,
                 baseUnit: true,

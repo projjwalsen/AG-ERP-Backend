@@ -333,6 +333,11 @@ enum ProductType {
   BOTH
 }
 
+enum ProductUsage {
+  NORMAL
+  WASTAGE
+}
+
 // ============================================
 // PRODUCT LEDGER ENUMS
 // ============================================
@@ -364,6 +369,7 @@ model Product {
   name        String
   category    String?
   productType ProductType @default(PURCHASED)
+  usageType   ProductUsage @default(NORMAL)
   description String?
   disclaimer  String?
 
@@ -1507,6 +1513,8 @@ model DistillationOverhead {
   distillation   Distillation @relation(fields: [distillationId], references: [id], onDelete: Cascade)
   description    String
   cost           Decimal      @db.Decimal(18, 2)
+  categoryId     String?
+  journalId      String?
   createdAt      DateTime     @default(now())
 
   @@index([distillationId])
@@ -1854,9 +1862,13 @@ model PurchaseOrder {
   branch   Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
 
   /**
-   * Commercial total - NO GST
+   * Taxable total. GST is stored beside it, same as a purchase invoice.
    */
   subtotalAmount Decimal @default(0.00) @db.Decimal(18, 2)
+  cgstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  sgstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  igstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  grandTotal     Decimal @default(0.00) @db.Decimal(18, 2)
 
   remarks String?
 
@@ -1918,6 +1930,8 @@ model PurchaseOrderItem {
   /** quantity × purchasePrice */
   totalAmount Decimal @db.Decimal(18, 2)
 
+  gstPercent Decimal @default(0.00) @db.Decimal(5, 2)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1956,9 +1970,13 @@ model SalesOrder {
   branch   Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
 
   /**
-   * Commercial total - NO GST
+   * Taxable total. GST is stored beside it, same as a sale invoice.
    */
   subtotalAmount Decimal @default(0.00) @db.Decimal(18, 2)
+  cgstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  sgstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  igstAmount     Decimal @default(0.00) @db.Decimal(18, 2)
+  grandTotal     Decimal @default(0.00) @db.Decimal(18, 2)
 
   remarks String?
 
@@ -2019,6 +2037,8 @@ model SalesOrderItem {
 
   /** quantity × sellingPrice */
   totalAmount Decimal @db.Decimal(18, 2)
+
+  gstPercent Decimal @default(0.00) @db.Decimal(5, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

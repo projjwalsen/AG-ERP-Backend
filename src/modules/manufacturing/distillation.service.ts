@@ -1,12 +1,22 @@
 import {
     DistillationStatus,
+    EntryType,
+    JournalDirection,
+    JournalStatus,
+    LedgerNature,
+    LedgerType,
+    PaymentMode,
+    PaymentType,
     ProductType,
     ProductUnit,
+    ProductUsage,
+    VoucherType,
 } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
+import { LedgerService } from "../accounting/ledger/ledger.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 
 type DistillationItemInput = {
@@ -18,7 +28,8 @@ type DistillationItemInput = {
 
 type CreateDistillationInput = {
     branchId: string;
-    outputProductName: string;
+    outputProductName?: string;
+    outputProductId?: string;
     processingMinutes: number;
     outputUnit?: ProductUnit;
     remarks?: string;
@@ -35,7 +46,8 @@ type WastageLineInput = {
 };
 
 type OverheadLineInput = {
-    description: string;
+    description?: string;
+    categoryId?: string;
     cost: number;
 };
 
@@ -57,7 +69,7 @@ const roundQty = (value: number) => Number(value.toFixed(3));
 
 const distillationInclude = {
     branch: { select: { id: true, name: true, code: true } },
-    outputProduct: { select: { id: true, name: true, sku: true, density: true } },
+    outputProduct: { select: { id: true, name: true, sku: true, density: true, sellPricePerUnit: true, baseUnit: true } },
     inputs: {
         include: {
             product: { select: { id: true, name: true, sku: true, density: true } },
@@ -155,6 +167,9 @@ export class DistillationService {
         if (!line.isNewProduct && line.productId) {
             const product = await tx.product.findUnique({ where: { id: line.productId } });
             if (!product) throw new ApiError("Wastage product not found", 404);
+            if (product.usageType !== ProductUsage.WASTAGE) {
+                throw new ApiError("Wastage can only be posted to a wastage product", 400);
+            }
             return product;
         }
 
@@ -171,6 +186,7 @@ export class DistillationService {
                 name,
                 category: "Wastage",
                 productType: ProductType.BOTH,
+                usageType: ProductUsage.WASTAGE,
                 baseUnit: unit,
                 operationalUnit: unit,
                 sellPricePerUnit: 0,
@@ -223,7 +239,18 @@ export class DistillationService {
         this.actor(actor);
         this.branch(actor, input.branchId);
 
-        if (!input.outputProductName?.trim()) {
+        let outputProductName = input.outputProductName?.trim() || "";
+        let outputProductId: string | null = null;
+        if (input.outputProductId) {
+            const existingProduct = await prisma.product.findUnique({
+                where: { id: input.outputProductId },
+            });
+            if (!existingProduct || !existingProduct.isActive) {
+                throw new ApiError("Output product not found", 404);
+            }
+            outputProductName = existingProduct.name;
+            outputProductId = existingProduct.id;
+        } else if (!outputProductName) {
             throw new ApiError("Output product name is required", 400);
         }
         const minutes = Number(input.processingMinutes);
@@ -302,7 +329,8 @@ export class DistillationService {
             const distillation = await tx.distillation.create({
                 data: {
                     branchId: input.branchId,
-                    outputProductName: input.outputProductName.trim(),
+                    outputProductName,
+                    outputProductId,
                     processingMinutes: minutes,
                     startedAt,
                     endsAt,
@@ -384,8 +412,11 @@ export class DistillationService {
             this.branch(actor, existing.branchId);
             existing = await this.refreshStatus(tx, existing);
 
-            if (existing.status !== DistillationStatus.PROCESSING) {
-                throw new ApiError("Only in-progress distillations can be terminated", 400);
+            if (
+                existing.status !== DistillationStatus.PROCESSING &&
+                existing.status !== DistillationStatus.AWAITING_APPROVAL
+            ) {
+                throw new ApiError("This distillation can no longer be terminated", 400);
             }
 
             await this.applyWastages(tx, actor, existing, wastages);
@@ -431,16 +462,102 @@ export class DistillationService {
         });
     }
 
+    private static async postOverheadJournal(
+        tx: any,
+        actor: any,
+        distillation: { id: string; branchId: string },
+        categoryId: string,
+        cost: number,
+        description: string
+    ) {
+        const category = await tx.journalCategory.findUnique({
+            where: { id: categoryId },
+            include: { journalHead: true },
+        });
+        if (!category || !category.isActive) {
+            throw new ApiError("Direct expense ledger not found", 404);
+        }
+        if (!category.journalHead?.ledgerId) {
+            throw new ApiError("Direct expense ledger is not linked to a journal group", 400);
+        }
+
+        let cashLedger = await tx.ledger.findFirst({
+            where: {
+                category: LedgerType.CASH,
+                branchId: distillation.branchId,
+                isActive: true,
+            },
+        });
+        if (!cashLedger) {
+            cashLedger = await LedgerService.getOrCreateLedger(tx, {
+                code: `CASH-JOURNAL-${distillation.branchId.slice(0, 8).toUpperCase()}`,
+                name: "Cash-in-Hand",
+                category: LedgerType.CASH,
+                groupCode: "CASH_IN_HAND",
+                nature: LedgerNature.DEBIT,
+                branchId: distillation.branchId,
+            });
+        }
+
+        const journal = await tx.journal.create({
+            data: {
+                branchId: distillation.branchId,
+                journalHeadId: category.journalHeadId,
+                categoryId: category.id,
+                amount: cost,
+                direction: JournalDirection.OUTWARD,
+                paymentMode: PaymentMode.OFFLINE,
+                paymentThrough: PaymentType.CASH,
+                remarks: `Distillation overhead ${distillation.id}: ${description}`.slice(0, 500),
+                status: JournalStatus.PENDING,
+                createdById: actor.id,
+            },
+        });
+
+        const voucher = await LedgerService.createVoucher(
+            {
+                voucherType: VoucherType.CASH_PAYMENT,
+                sourceId: journal.id,
+                branchId: distillation.branchId,
+                narration: journal.remarks,
+                voucherDate: new Date(),
+                entries: [
+                    {
+                        ledgerId: category.journalHead.ledgerId,
+                        entryType: EntryType.DEBIT,
+                        amount: cost,
+                    },
+                    {
+                        ledgerId: cashLedger.id,
+                        entryType: EntryType.CREDIT,
+                        amount: cost,
+                    },
+                ],
+            },
+            tx
+        );
+
+        return tx.journal.update({
+            where: { id: journal.id },
+            data: {
+                status: JournalStatus.APPROVED,
+                approvedById: actor.id,
+                approvedAt: new Date(),
+                voucherId: voucher.id,
+            },
+        });
+    }
+
     static async approve(actor: any, id: string, input: ApproveDistillationInput) {
         this.actor(actor);
-        if (!input.outputProductName?.trim()) {
-            throw new ApiError("Output product name is required", 400);
-        }
         if (!(Number(input.outputQuantity) > 0)) {
             throw new ApiError("Output quantity must be greater than 0", 400);
         }
         if (!(Number(input.basePrice) >= 0)) {
             throw new ApiError("Base price is required", 400);
+        }
+        if (!input.outputUnit || !Object.values(ProductUnit).includes(input.outputUnit)) {
+            throw new ApiError("Output product unit is required", 400);
         }
         this.validateWastages(input.wastages || []);
 
@@ -457,71 +574,107 @@ export class DistillationService {
                 throw new ApiError("Only awaiting-approval distillations can be approved", 400);
             }
 
-            const unit = input.outputUnit || existing.outputUnit || ProductUnit.KG;
-            const sku = (
-                input.sku?.trim() ||
-                `DST-${Date.now()}`
-            ).toUpperCase();
-            const existingSku = await tx.product.findUnique({ where: { sku } });
-            if (existingSku) throw new ApiError(`SKU already exists: ${sku}`, 400);
-
+            const unit = input.outputUnit as ProductUnit;
+            const outputName = existing.outputProductName;
             const density =
                 input.outputDensity != null && Number(input.outputDensity) > 0
                     ? Number(input.outputDensity)
                     : null;
 
-            const product = await tx.product.create({
-                data: {
-                    sku,
-                    name: input.outputProductName.trim(),
-                    category: input.category?.trim() || "Distilled",
-                    productType: ProductType.MANUFACTURED,
-                    baseUnit: unit,
-                    operationalUnit: unit === ProductUnit.KG ? ProductUnit.LTR : unit,
-                    density,
-                    sellPricePerUnit: Number(input.basePrice),
-                    isActive: true,
-                },
-            });
-            await ProductLedgerService.getOrCreateProductLedger(product.id, tx);
+            const materialCost = round(
+                (existing.inputs || []).reduce((sum, row) => sum + Number(row.totalCost || 0), 0)
+            );
+            const overheadLines = (input.overheads || []).filter((line) => Number(line.cost) > 0);
+            for (const line of overheadLines) {
+                if (!line.categoryId) {
+                    throw new ApiError("Select a direct expense ledger for each overhead", 400);
+                }
+                if (Number(line.cost) < 0) {
+                    throw new ApiError("Overhead cost cannot be negative", 400);
+                }
+            }
+            const overheadCost = round(
+                overheadLines.reduce((sum, line) => sum + Number(line.cost || 0), 0)
+            );
+            const outputQty = roundQty(Number(input.outputQuantity));
+            const unitCost = outputQty > 0 ? round((materialCost + overheadCost) / outputQty) : 0;
+
+            let productId = existing.outputProductId;
+            if (productId) {
+                const linked = await tx.product.findUnique({ where: { id: productId } });
+                if (!linked || !linked.isActive) {
+                    throw new ApiError("Output product not found", 404);
+                }
+            } else {
+                const sku = (input.sku?.trim() || `DST-${Date.now()}`).toUpperCase();
+                const existingSku = await tx.product.findUnique({ where: { sku } });
+                if (existingSku) throw new ApiError(`SKU already exists: ${sku}`, 400);
+                const product = await tx.product.create({
+                    data: {
+                        sku,
+                        name: outputName,
+                        category: input.category?.trim() || "Distilled",
+                        productType: ProductType.MANUFACTURED,
+                        usageType: ProductUsage.NORMAL,
+                        baseUnit: unit,
+                        operationalUnit: unit === ProductUnit.KG ? ProductUnit.LTR : unit,
+                        density,
+                        sellPricePerUnit: Number(input.basePrice),
+                        isActive: true,
+                    },
+                });
+                productId = product.id;
+            }
+            if (!productId) throw new ApiError("Output product is required", 400);
+            await ProductLedgerService.getOrCreateProductLedger(productId, tx);
 
             const batchNo = `DST-${Date.now()}`;
             const outputBatch = await InventoryService.addStock(tx, {
                 branchId: existing.branchId,
-                productId: product.id,
+                productId,
                 batchNo,
-                quantity: roundQty(Number(input.outputQuantity)),
+                quantity: outputQty,
                 unit,
-                purchasePrice: Number(input.basePrice),
+                purchasePrice: unitCost,
                 transactionDate: new Date(),
             });
 
             await this.applyWastages(tx, actor, existing, input.wastages);
 
-            if (Array.isArray(input.overheads)) {
-                for (const overhead of input.overheads) {
-                    if (!overhead.description?.trim()) continue;
-                    const cost = Number(overhead.cost) || 0;
-                    if (cost < 0) throw new ApiError("Overhead cost cannot be negative", 400);
-                    await tx.distillationOverhead.create({
-                        data: {
-                            distillationId: existing.id,
-                            description: overhead.description.trim(),
-                            cost,
-                        },
-                    });
-                }
+            for (const overhead of overheadLines) {
+                const category = await tx.journalCategory.findUnique({
+                    where: { id: overhead.categoryId },
+                });
+                const description = overhead.description?.trim() || category?.name || "Direct expense";
+                const cost = round(Number(overhead.cost));
+                const journal = await this.postOverheadJournal(
+                    tx,
+                    actor,
+                    existing,
+                    overhead.categoryId as string,
+                    cost,
+                    description
+                );
+                await tx.distillationOverhead.create({
+                    data: {
+                        distillationId: existing.id,
+                        description,
+                        cost,
+                        categoryId: overhead.categoryId,
+                        journalId: journal.id,
+                    },
+                });
             }
 
             const updated = await tx.distillation.update({
                 where: { id },
                 data: {
                     status: DistillationStatus.APPROVED,
-                    outputProductName: input.outputProductName.trim(),
-                    outputProductId: product.id,
+                    outputProductName: outputName,
+                    outputProductId: productId,
                     outputBatchId: outputBatch.id,
                     outputBatchNo: batchNo,
-                    outputQuantity: roundQty(Number(input.outputQuantity)),
+                    outputQuantity: outputQty,
                     outputUnit: unit,
                     outputDensity: density,
                     basePrice: Number(input.basePrice),

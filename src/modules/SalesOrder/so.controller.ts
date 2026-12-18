@@ -63,7 +63,14 @@ export const createSalesOrder = async (
                                         sellingPrice:
                                             Number(
                                                 item.sellingPrice
-                                            )
+                                            ),
+
+                                        gstPercent:
+                                            item.gstPercent === undefined ||
+                                            item.gstPercent === null ||
+                                            item.gstPercent === ""
+                                                ? undefined
+                                                : Number(item.gstPercent)
                                     })
                                 )
                                 : items

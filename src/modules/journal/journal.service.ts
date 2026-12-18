@@ -859,6 +859,40 @@ export class JournalService {
     }
 
     /**
+     * Ledgers under Direct Expenses groups. A head qualifies when it, or its
+     * parent, is an EXPENSES group and is not an indirect-expense heading.
+     * Both primary groups and subheads are included.
+     */
+    static async listDirectExpenseCategories() {
+        const heads = await prisma.journalHead.findMany({
+            where: { isActive: true },
+            include: { parent: true }
+        });
+        const matchingHeadIds = heads
+            .filter((head) => {
+                const label = `${head.name} ${head.parent?.name || ""}`.toLowerCase();
+                if (label.includes("indirect")) return false;
+                const typedExpense =
+                    head.groupType === "EXPENSES" ||
+                    head.parent?.groupType === "EXPENSES";
+                const namedDirect = label.includes("direct expense");
+                return typedExpense || namedDirect;
+            })
+            .map((head) => head.id);
+
+        if (matchingHeadIds.length === 0) return [];
+
+        return prisma.journalCategory.findMany({
+            where: {
+                isActive: true,
+                journalHeadId: { in: matchingHeadIds }
+            },
+            include: { journalHead: { include: { parent: true } } },
+            orderBy: { name: "asc" }
+        });
+    }
+
+    /**
      * Creates a companion journal for TDS/TCS against the selected ledger/category.
      * Naming: "TDS for {reference}" / "TCS for {reference}".
      */
@@ -1143,8 +1177,7 @@ export class JournalService {
         });
 
         if (!dto.skipTaxCompanions) {
-            const referenceLabel =
-                (dto.remarks?.trim() || journalHead.name || "Journal").slice(0, 200);
+            const referenceLabel = journal.id;
 
             if (isTdsApplicable && tdsCategoryId && Number(dto.tdsAmount) > 0) {
                 await this.createTaxCompanionJournal(actor, {
@@ -1712,6 +1745,14 @@ export class JournalService {
 
                     category: true,
 
+                    tdsCategory: {
+                        select: { id: true, name: true }
+                    },
+
+                    tcsCategory: {
+                        select: { id: true, name: true }
+                    },
+
                     journalHead: {
                         include: {
                             ledger: true,
@@ -1773,7 +1814,7 @@ export class JournalService {
 
         }
 
-        return prisma.$transaction(async (tx) => {
+        const approved = await prisma.$transaction(async (tx) => {
 
             const journal =
                 await tx.journal.findUnique({
@@ -2062,6 +2103,18 @@ export class JournalService {
             });
 
         });
+
+        const remarks = String(approved.remarks || "");
+        const isTaxCompanion = remarks.startsWith("TDS for ") || remarks.startsWith("TCS for ");
+        if (!isTaxCompanion) {
+            await this.approveTaxCompanionsForDocument(
+                actor,
+                approved.id,
+                approved.branchId
+            );
+        }
+
+        return approved;
 
     }
 

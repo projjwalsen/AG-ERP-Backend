@@ -20,6 +20,7 @@ type SalesOrderItemPayload = {
     quantity: number;
     unit: ProductUnit;
     sellingPrice: number;
+    gstPercent?: number;
 };
 
 type CreateSalesOrderPayload = {
@@ -46,6 +47,42 @@ type ListSalesOrderQuery = {
 /* ============================================================
  * HELPERS
  * ============================================================ */
+
+function branchStateCode(branch: { gstin?: string | null; stateCode?: string | null }) {
+    const fromGstin = branch.gstin?.trim().slice(0, 2);
+    if (fromGstin && /^\d{2}$/.test(fromGstin)) return fromGstin;
+    return branch.stateCode?.trim() || "";
+}
+
+function splitOrderGst(
+    branch: { gstin?: string | null; stateCode?: string | null },
+    agency: { stateCode?: string | null },
+    items: Array<{ totalAmount: number; gstPercent: number }>
+) {
+    const same = Boolean(
+        branchStateCode(branch) &&
+        agency.stateCode?.trim() &&
+        branchStateCode(branch) === agency.stateCode?.trim()
+    );
+    let cgstAmount = 0;
+    let sgstAmount = 0;
+    let igstAmount = 0;
+    for (const item of items) {
+        const gst = money((item.totalAmount * (item.gstPercent || 0)) / 100);
+        if (same) {
+            const half = money(gst / 2);
+            cgstAmount += half;
+            sgstAmount += money(gst - half);
+        } else {
+            igstAmount += gst;
+        }
+    }
+    return {
+        cgstAmount: money(cgstAmount),
+        sgstAmount: money(sgstAmount),
+        igstAmount: money(igstAmount)
+    };
+}
 
 const money = (value: unknown) =>
     Math.round(Number(value || 0) * 100) / 100;
@@ -258,7 +295,8 @@ export class SalesOrderService {
                 select: {
                     id: true,
                     name: true,
-                    baseUnit: true
+                    baseUnit: true,
+                    applicableGST: true
                 }
             });
 
@@ -277,6 +315,13 @@ export class SalesOrderService {
 
                 const price =
                     money(item.sellingPrice);
+
+                const product = products.find(row => row.id === item.productId);
+                const gstPercent = money(
+                    item.gstPercent !== undefined && item.gstPercent !== null
+                        ? item.gstPercent
+                        : Number(product?.applicableGST || 0)
+                );
 
                 if (!item.productId) {
                     throw new ApiError(
@@ -322,6 +367,8 @@ export class SalesOrderService {
 
                     sellingPrice:
                         price,
+
+                    gstPercent,
 
                     totalAmount:
                         money(qty * price)
@@ -442,6 +489,11 @@ export class SalesOrderService {
                         )
                     );
 
+                const gst = splitOrderGst(branch, agency, items);
+                const grandTotal = money(
+                    subtotalAmount + gst.cgstAmount + gst.sgstAmount + gst.igstAmount
+                );
+
 
                 /* ---------------- NUMBER ---------------- */
 
@@ -467,6 +519,10 @@ export class SalesOrderService {
                             payload.branchId,
 
                         subtotalAmount,
+                        cgstAmount: gst.cgstAmount,
+                        sgstAmount: gst.sgstAmount,
+                        igstAmount: gst.igstAmount,
+                        grandTotal,
 
                         remarks:
                             payload.remarks?.trim() ||
@@ -999,7 +1055,9 @@ export class SalesOrderService {
 
                     gstPercent:
                         Number(
-                            item.product.applicableGST || 0
+                            item.gstPercent ||
+                            item.product.applicableGST ||
+                            0
                         ),
 
                     orderedQuantity:

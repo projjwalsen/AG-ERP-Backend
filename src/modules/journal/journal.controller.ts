@@ -81,6 +81,19 @@ export const listJournalCategories = async (
     }
 };
 
+export const listDirectExpenseCategories = async (
+    _req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const categories = await JournalService.listDirectExpenseCategories();
+        return res.status(200).json({ success: true, data: { categories } });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export const listTaxCategories = async (
     req: Request,
     res: Response,
