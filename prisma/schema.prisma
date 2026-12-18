@@ -250,6 +250,9 @@ model Agency {
   panNo String?
   cstNo String?
 
+  isTdsApplicable Boolean?
+  isTcsApplicable Boolean?
+
   ledger                 Ledger[]
   branches               AgencyBranch[]
   purchases              Purchase[]

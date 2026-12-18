@@ -7,7 +7,7 @@ import { LedgerService } from "../accounting/ledger/ledger.service";
 
 type TransactionPayload = {
     branchId: string;
-    bankAccountId?: string;
+    bankAccountId?: string | null;
     direction: TransactionDirection;
     settlementType: SettlementType;
     suspense: boolean;
@@ -1460,6 +1460,10 @@ export class TransactionService {
         };
     }
 
+    private static paymentNeedsBankAccount(paymentThrough?: PaymentType | null) {
+        return Boolean(paymentThrough && paymentThrough !== PaymentType.CASH);
+    }
+
     private static validatePaymentDetails(
         paymentThrough: PaymentType,
         transactionRefNo?: string,
@@ -1544,13 +1548,15 @@ export class TransactionService {
 
         let bankAccount = null;
 
-        if (payload.paymentThrough === PaymentType.BANK_DEPOSIT && !payload.bankAccountId) {
-
+        if (
+            this.paymentNeedsBankAccount(payload.paymentThrough) &&
+            !payload.bankAccountId &&
+            !payload.importKey
+        ) {
             throw new ApiError(
-                "Bank Account is required",
+                "Select a bank account for online, RTGS, cheque, and other bank payments",
                 400
             );
-
         }
 
         if (payload.bankAccountId) {
@@ -1954,6 +1960,7 @@ export class TransactionService {
             where: { id: transactionId },
             include: {
                 branch: true,
+                bankAccount: true,
                 agency: true,
                 thirdPartyAgency: true,
                 sale: true,
@@ -2013,6 +2020,17 @@ export class TransactionService {
 
             if (transaction.status !== "PENDING") {
                 throw new ApiError("Only pending transactions can be approved", 400);
+            }
+
+            if (
+                !transaction.suspenseAccount &&
+                this.paymentNeedsBankAccount(transaction.paymentThrough) &&
+                !transaction.bankAccountId
+            ) {
+                throw new ApiError(
+                    "Select a bank account before approving this transaction",
+                    400
+                );
             }
 
             if (!transaction.suspenseAccount && !transaction.agencyId) {
@@ -2243,8 +2261,9 @@ export class TransactionService {
                 payload.branchId ?? transaction.branchId,
 
             bankAccountId:
-                payload.bankAccountId ??
-                transaction.bankAccountId,
+                payload.bankAccountId === undefined
+                    ? transaction.bankAccountId
+                    : payload.bankAccountId,
 
             direction:
                 payload.direction ?? transaction.direction,
@@ -2327,6 +2346,33 @@ export class TransactionService {
             finalPayload.transactionRefNo,
             finalPayload.referenceNo
         );
+
+        if (
+            !finalPayload.suspense &&
+            this.paymentNeedsBankAccount(finalPayload.paymentThrough) &&
+            !finalPayload.bankAccountId
+        ) {
+            throw new ApiError(
+                "Select a bank account for online, RTGS, cheque, and other bank payments",
+                400
+            );
+        }
+
+        if (finalPayload.bankAccountId) {
+            const bankAccount = await prisma.bankAccount.findFirst({
+                where: {
+                    id: finalPayload.bankAccountId,
+                    branchId: finalPayload.branchId,
+                    isActive: true
+                }
+            });
+            if (!bankAccount) {
+                throw new ApiError(
+                    "Invalid Bank Account for selected branch",
+                    400
+                );
+            }
+        }
 
         /**
          * Settlement validation
@@ -2808,10 +2854,13 @@ export class TransactionService {
         );
 
         if (
-            payload.paymentThrough === PaymentType.BANK_DEPOSIT &&
+            this.paymentNeedsBankAccount(payload.paymentThrough) &&
             !payload.bankAccountId
         ) {
-            throw new ApiError("Bank Account is required", 400);
+            throw new ApiError(
+                "Select a bank account for online, RTGS, cheque, and other bank payments",
+                400
+            );
         }
 
         return prisma.$transaction(async (tx) => {
