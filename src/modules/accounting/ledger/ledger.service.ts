@@ -1404,17 +1404,13 @@ export class LedgerService {
         };
         const sectionFor = (groupId?: string | null) => {
             const keys = ancestorKeys(groupId);
-            if (keys.some(key => key.includes("bankod"))) return "BANK_OD_CC" as const;
-            if (
-                keys.includes("currentassets") &&
-                keys.includes("bankaccounts")
-            ) {
+            if (keys.some(key => key.includes("bankod") || key.includes("bankocc"))) {
+                return "BANK_OD_CC" as const;
+            }
+            if (keys.includes("bankaccounts") || keys.includes("bankaccount")) {
                 return "BANK_ACCOUNTS" as const;
             }
-            if (
-                keys.includes("currentassets") &&
-                keys.includes("cashinhand")
-            ) {
+            if (keys.includes("cashinhand") || keys[0] === "cash") {
                 return "CASH" as const;
             }
             return null;
@@ -1920,6 +1916,7 @@ export class LedgerService {
             const opening = money(openingByLedger.get(ledger.id) || 0);
             const totalIncome = money(voucherRows.reduce((sum, row) => sum + row.income, 0));
             const totalExpense = money(voucherRows.reduce((sum, row) => sum + row.expense, 0));
+            const closingBalance = money(opening + totalIncome - totalExpense);
             const entries = opening !== 0 || startDate
                 ? [{
                     serialNo: 0,
@@ -1950,17 +1947,19 @@ export class LedgerService {
                     totalTransactions: voucherRows.length,
                     totalIncome,
                     totalExpense,
-                    closingBalance: money(opening + totalIncome - totalExpense)
+                    closingBalance,
+                    closingDebit: closingBalance > 0 ? closingBalance : 0,
+                    closingCredit: closingBalance < 0 ? money(-closingBalance) : 0
                 },
                 entries
             };
         };
 
         const sections = category === "CASH"
-            ? [{ key: "CASH" as const, name: "Cash" }]
+            ? [{ key: "CASH" as const, name: "Cash-in-hand" }]
             : [
                 { key: "BANK_ACCOUNTS" as const, name: "Bank Accounts" },
-                { key: "BANK_OD_CC" as const, name: "Bank OD & CC" }
+                { key: "BANK_OD_CC" as const, name: "Bank OD A/c & CC A/c" }
             ];
 
         const groups = sections.map(section => {
@@ -1969,13 +1968,16 @@ export class LedgerService {
                 .map(statementFor)
                 .filter(ledger =>
                     ledger.summary.totalTransactions > 0 ||
-                    ledger.summary.openingBalance !== 0
+                    ledger.summary.openingBalance !== 0 ||
+                    ledger.summary.closingBalance !== 0
                 )
                 .sort((a, b) => a.name.localeCompare(b.name));
             const openingBalance = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.openingBalance, 0));
             const totalIncome = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalIncome, 0));
             const totalExpense = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalExpense, 0));
             const totalTransactions = sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalTransactions, 0);
+            const closingDebit = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.closingDebit, 0));
+            const closingCredit = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.closingCredit, 0));
 
             return {
                 key: section.key,
@@ -1985,11 +1987,13 @@ export class LedgerService {
                     totalTransactions,
                     totalIncome,
                     totalExpense,
-                    closingBalance: money(openingBalance + totalIncome - totalExpense)
+                    closingBalance: money(openingBalance + totalIncome - totalExpense),
+                    closingDebit,
+                    closingCredit
                 },
                 ledgers: sectionLedgers
             };
-        });
+        }).filter(group => group.ledgers.length > 0);
 
         const entries = groups.flatMap(group =>
             group.ledgers.flatMap(ledger =>
@@ -2003,6 +2007,8 @@ export class LedgerService {
         const openingBalance = money(groups.reduce((sum, group) => sum + group.summary.openingBalance, 0));
         const totalIncome = money(groups.reduce((sum, group) => sum + group.summary.totalIncome, 0));
         const totalExpense = money(groups.reduce((sum, group) => sum + group.summary.totalExpense, 0));
+        const closingDebit = money(groups.reduce((sum, group) => sum + group.summary.closingDebit, 0));
+        const closingCredit = money(groups.reduce((sum, group) => sum + group.summary.closingCredit, 0));
 
         return {
             branch: {
@@ -2018,7 +2024,9 @@ export class LedgerService {
                 totalTransactions: groups.reduce((sum, group) => sum + group.summary.totalTransactions, 0),
                 totalIncome,
                 totalExpense,
-                closingBalance: money(openingBalance + totalIncome - totalExpense)
+                closingBalance: money(openingBalance + totalIncome - totalExpense),
+                closingDebit,
+                closingCredit
             },
             groups,
             entries
