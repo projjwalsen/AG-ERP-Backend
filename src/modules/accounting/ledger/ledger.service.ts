@@ -21,7 +21,7 @@ import {
 import { createHash, randomUUID } from "crypto";
 import { prisma } from "../../../config/db";
 import { ApiError } from "../../../core/middleware/errorHandler";
-import { formatISTDate, parseDate, resolveBalanceType } from "../../../core/utils/loc.utils";
+import { formatISTDate, formatISTDateOnly, parseDate, resolveBalanceType } from "../../../core/utils/loc.utils";
 import { areVoucherTotalsBalanced } from "./voucher-balance.utils";
 import {
     importedPurchaseNotePosting,
@@ -218,6 +218,42 @@ export class LedgerService {
             where: { branchId, groupId, category: LedgerType.JOURNAL, name: { equals: normalized, mode: "insensitive" } }
         });
         if (existing) return existing;
+        const sameName = await client.ledger.findMany({
+            where: {
+                branchId,
+                category: LedgerType.JOURNAL,
+                name: { equals: normalized, mode: "insensitive" }
+            },
+            select: { id: true, groupId: true }
+        });
+        if (sameName.length) {
+            const groups = await client.ledgerGroup.findMany({
+                select: { id: true, code: true, name: true, parentId: true }
+            });
+            const groupById = new Map(groups.map((group: { id: string }) => [group.id, group]));
+            const fundSection = (id?: string | null) => {
+                const keys: string[] = [];
+                const seen = new Set<string>();
+                let current = id ? groupById.get(id) as { id: string; code: string | null; name: string; parentId: string | null } | undefined : undefined;
+                while (current && !seen.has(current.id)) {
+                    seen.add(current.id);
+                    keys.push(headingKey(current.name));
+                    if (current.code) keys.push(headingKey(current.code));
+                    current = current.parentId ? groupById.get(current.parentId) as typeof current : undefined;
+                }
+                if (keys.some(key => key.includes("bankod") || key.includes("bankocc"))) return "BANK_OD_CC";
+                if (keys.includes("bankaccounts") || keys.includes("bankaccount")) return "BANK_ACCOUNTS";
+                if (keys.includes("cashinhand") || keys[0] === "cash") return "CASH";
+                return null;
+            };
+            const targetSection = fundSection(groupId);
+            if (targetSection) {
+                const reused = sameName.find((ledger: { groupId: string }) => fundSection(ledger.groupId) === targetSection);
+                if (reused) {
+                    return client.ledger.findFirst({ where: { id: reused.id } });
+                }
+            }
+        }
         const code = `JRNIMP-${createHash("sha1").update(`${branchId}|${groupId}|${normalized.toUpperCase()}`).digest("hex").slice(0, 24)}`;
         try {
             return await client.ledger.create({
@@ -1438,7 +1474,8 @@ export class LedgerService {
                     groupId: true,
                     openingBalance: true,
                     openingDebit: true,
-                    openingCredit: true
+                    openingCredit: true,
+                    openingBalanceDate: true
                 }
             })
             : [];
@@ -1470,12 +1507,137 @@ export class LedgerService {
                 branchId: branch.id,
                 category: { in: [LedgerType.CUSTOMER, LedgerType.VENDOR] }
             },
-            select: { category: true, currentBalance: true }
+            select: {
+                id: true,
+                category: true,
+                nature: true,
+                currentBalance: true,
+                openingBalance: true,
+                openingDebit: true,
+                openingCredit: true,
+                openingBalanceDate: true
+            }
         });
         let amountReceivable = 0;
         let amountPayable = 0;
+        const partyBalanceById = new Map<string, number>();
+        if (endDate && outstandingLedgers.length) {
+            const partyIds = outstandingLedgers.map(ledger => ledger.id);
+            const [partyOpenings, partyEntries, partyJournals] = await Promise.all([
+                prisma.ledgerEntry.findMany({
+                    where: {
+                        ledgerId: { in: partyIds },
+                        voucher: {
+                            voucherType: VoucherType.OPENING_BALANCE,
+                            voucherDate: { lte: endDate }
+                        }
+                    },
+                    select: {
+                        ledgerId: true,
+                        entryType: true,
+                        amount: true,
+                        voucher: { select: { voucherDate: true } }
+                    }
+                }),
+                prisma.ledgerEntry.findMany({
+                    where: {
+                        ledgerId: { in: partyIds },
+                        voucher: {
+                            voucherType: { not: VoucherType.OPENING_BALANCE },
+                            voucherDate: { lte: endDate }
+                        }
+                    },
+                    select: {
+                        ledgerId: true,
+                        entryType: true,
+                        amount: true,
+                        voucher: { select: { voucherDate: true } }
+                    }
+                }),
+                prisma.journal.findMany({
+                    where: {
+                        status: JournalStatus.APPROVED,
+                        voucherId: null,
+                        branchId: branch.id,
+                        journalDate: { lte: endDate },
+                        journalHead: { ledgerId: { in: partyIds } }
+                    },
+                    select: {
+                        amount: true,
+                        direction: true,
+                        journalDate: true,
+                        journalHead: { select: { ledgerId: true, type: true } }
+                    }
+                })
+            ]);
+            const openingsByParty = new Map<string, typeof partyOpenings>();
+            for (const entry of partyOpenings) {
+                const list = openingsByParty.get(entry.ledgerId) || [];
+                list.push(entry);
+                openingsByParty.set(entry.ledgerId, list);
+            }
+            const entriesByParty = new Map<string, typeof partyEntries>();
+            for (const entry of partyEntries) {
+                const list = entriesByParty.get(entry.ledgerId) || [];
+                list.push(entry);
+                entriesByParty.set(entry.ledgerId, list);
+            }
+            const journalsByParty = new Map<string, typeof partyJournals>();
+            for (const journal of partyJournals) {
+                const ledgerId = journal.journalHead.ledgerId;
+                const list = journalsByParty.get(ledgerId) || [];
+                list.push(journal);
+                journalsByParty.set(ledgerId, list);
+            }
+            for (const ledger of outstandingLedgers) {
+                const openings = openingsByParty.get(ledger.id) || [];
+                let anchor: Date | null = null;
+                let signed = 0;
+                if (openings.length) {
+                    anchor = openings[0].voucher.voucherDate;
+                    for (const entry of openings) {
+                        if (entry.voucher.voucherDate > anchor) anchor = entry.voucher.voucherDate;
+                    }
+                    const anchorDay = formatISTDateOnly(anchor);
+                    const seen = new Set<string>();
+                    for (const entry of openings) {
+                        if (formatISTDateOnly(entry.voucher.voucherDate) !== anchorDay) continue;
+                        const key = `${entry.entryType}|${money(entry.amount).toFixed(2)}`;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        signed = money(signed + (entry.entryType === EntryType.DEBIT ? money(entry.amount) : -money(entry.amount)));
+                    }
+                } else if (
+                    !ledger.openingBalanceDate ||
+                    ledger.openingBalanceDate <= endDate
+                ) {
+                    const openingDebit = money(ledger.openingDebit);
+                    const openingCredit = money(ledger.openingCredit);
+                    signed = openingDebit || openingCredit
+                        ? money(openingDebit - openingCredit)
+                        : ledger.nature === LedgerNature.CREDIT
+                            ? -money(ledger.openingBalance)
+                            : money(ledger.openingBalance);
+                    anchor = ledger.openingBalanceDate;
+                }
+                for (const entry of entriesByParty.get(ledger.id) || []) {
+                    if (anchor && entry.voucher.voucherDate < anchor) continue;
+                    signed = money(signed + (entry.entryType === EntryType.DEBIT ? money(entry.amount) : -money(entry.amount)));
+                }
+                for (const journal of journalsByParty.get(ledger.id) || []) {
+                    if (anchor && journal.journalDate < anchor) continue;
+                    const amount = money(journal.amount);
+                    signed = money(signed + (getJournalDirection(journal) === JournalDirection.INWARD ? amount : -amount));
+                }
+                partyBalanceById.set(ledger.id, signed);
+            }
+        }
         for (const ledger of outstandingLedgers) {
-            const balance = Math.abs(money(ledger.currentBalance));
+            const balance = Math.abs(
+                endDate
+                    ? money(partyBalanceById.get(ledger.id) || 0)
+                    : money(ledger.currentBalance)
+            );
             if (ledger.category === LedgerType.CUSTOMER) amountReceivable += balance;
             else amountPayable += balance;
         }
@@ -1503,6 +1665,8 @@ export class LedgerService {
                 money((openingByLedger.get(ledgerId) || 0) + amount)
             );
         };
+        const anchorByLedger = new Map<string, Date>();
+        const lastActivityByLedger = new Map<string, number>();
 
         const bookLedgerIds = displayLedgers
             .filter(ledger => {
@@ -1513,48 +1677,134 @@ export class LedgerService {
             })
             .map(ledger => ledger.id);
 
-        if (startDate && bookLedgerIds.length > 0) {
-            const [priorLines, priorJournals] = await Promise.all([
-                prisma.ledgerEntry.groupBy({
-                    by: ["ledgerId", "entryType"],
+        if (bookLedgerIds.length > 0) {
+            const activityRows = await prisma.ledgerEntry.findMany({
+                where: { ledgerId: { in: bookLedgerIds } },
+                select: { ledgerId: true, voucher: { select: { voucherDate: true } } }
+            });
+            for (const row of activityRows) {
+                const time = row.voucher.voucherDate.getTime();
+                if (time > (lastActivityByLedger.get(row.ledgerId) || 0)) {
+                    lastActivityByLedger.set(row.ledgerId, time);
+                }
+            }
+            const openingCutoff = startDate || endDate;
+            const [openingLines, priorLines, priorJournals] = await Promise.all([
+                prisma.ledgerEntry.findMany({
                     where: {
                         ledgerId: { in: bookLedgerIds },
-                        voucher: { voucherDate: { lt: startDate } }
-                    },
-                    _sum: { amount: true }
-                }),
-                prisma.journal.findMany({
-                    where: {
-                        status: JournalStatus.APPROVED,
-                        voucherId: null,
-                        branchId: branch.id,
-                        journalHead: { ledgerId: { in: bookLedgerIds } },
-                        journalDate: { lt: startDate }
+                        voucher: {
+                            voucherType: VoucherType.OPENING_BALANCE,
+                            ...(openingCutoff ? { voucherDate: { lte: openingCutoff } } : {})
+                        }
                     },
                     select: {
+                        ledgerId: true,
+                        entryType: true,
                         amount: true,
-                        direction: true,
-                        journalHead: { select: { ledgerId: true, type: true } }
+                        voucher: { select: { voucherDate: true } }
                     }
-                })
+                }),
+                startDate
+                    ? prisma.ledgerEntry.findMany({
+                        where: {
+                            ledgerId: { in: bookLedgerIds },
+                            voucher: {
+                                voucherType: { not: VoucherType.OPENING_BALANCE },
+                                voucherDate: { lt: startDate }
+                            }
+                        },
+                        select: {
+                            ledgerId: true,
+                            entryType: true,
+                            amount: true,
+                            voucher: { select: { voucherDate: true } }
+                        }
+                    })
+                    : Promise.resolve([]),
+                startDate
+                    ? prisma.journal.findMany({
+                        where: {
+                            status: JournalStatus.APPROVED,
+                            voucherId: null,
+                            branchId: branch.id,
+                            journalHead: { ledgerId: { in: bookLedgerIds } },
+                            journalDate: { lt: startDate }
+                        },
+                        select: {
+                            amount: true,
+                            direction: true,
+                            journalDate: true,
+                            journalHead: { select: { ledgerId: true, type: true } }
+                        }
+                    })
+                    : Promise.resolve([])
             ]);
 
-            for (const line of priorLines) {
-                const amount = money(line._sum.amount);
-                addOpening(
-                    line.ledgerId,
-                    line.entryType === EntryType.DEBIT ? amount : -amount
-                );
+            const openingsByLedger = new Map<string, typeof openingLines>();
+            for (const line of openingLines) {
+                if (startDate) {
+                    const onStartDay = formatISTDateOnly(line.voucher.voucherDate) === formatISTDateOnly(startDate);
+                    if (line.voucher.voucherDate >= startDate && !onStartDay) continue;
+                }
+                const list = openingsByLedger.get(line.ledgerId) || [];
+                list.push(line);
+                openingsByLedger.set(line.ledgerId, list);
             }
 
-            for (const journal of priorJournals) {
-                const amount = money(journal.amount);
-                addOpening(
-                    journal.journalHead.ledgerId,
-                    getJournalDirection(journal) === JournalDirection.INWARD
-                        ? amount
-                        : -amount
-                );
+            for (const ledger of displayLedgers) {
+                if (!bookLedgerIds.includes(ledger.id)) continue;
+                const openings = openingsByLedger.get(ledger.id) || [];
+                if (openings.length) {
+                    let anchor = openings[0].voucher.voucherDate;
+                    for (const line of openings) {
+                        if (line.voucher.voucherDate > anchor) anchor = line.voucher.voucherDate;
+                    }
+                    const anchorDay = formatISTDateOnly(anchor);
+                    const seen = new Set<string>();
+                    let signed = 0;
+                    for (const line of openings) {
+                        if (formatISTDateOnly(line.voucher.voucherDate) !== anchorDay) continue;
+                        const key = `${line.entryType}|${money(line.amount).toFixed(2)}`;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        signed = money(signed + (line.entryType === EntryType.DEBIT ? money(line.amount) : -money(line.amount)));
+                    }
+                    openingByLedger.set(ledger.id, signed);
+                    anchorByLedger.set(ledger.id, anchor);
+                    continue;
+                }
+
+                const fieldDate = ledger.openingBalanceDate as Date | null;
+                const fieldApplies = !fieldDate || !startDate || fieldDate < startDate ||
+                    formatISTDateOnly(fieldDate) === formatISTDateOnly(startDate);
+                if (!fieldApplies) {
+                    openingByLedger.set(ledger.id, 0);
+                    continue;
+                }
+                openingByLedger.set(ledger.id, signedOpening(ledger));
+                if (fieldDate) anchorByLedger.set(ledger.id, fieldDate);
+            }
+
+            if (startDate) {
+                for (const line of priorLines) {
+                    const anchor = anchorByLedger.get(line.ledgerId);
+                    if (anchor && line.voucher.voucherDate < anchor) continue;
+                    addOpening(
+                        line.ledgerId,
+                        line.entryType === EntryType.DEBIT ? money(line.amount) : -money(line.amount)
+                    );
+                }
+                for (const journal of priorJournals) {
+                    const ledgerId = journal.journalHead.ledgerId;
+                    const anchor = anchorByLedger.get(ledgerId);
+                    if (anchor && journal.journalDate < anchor) continue;
+                    const amount = money(journal.amount);
+                    addOpening(
+                        ledgerId,
+                        getJournalDirection(journal) === JournalDirection.INWARD ? amount : -amount
+                    );
+                }
             }
         }
 
@@ -1573,6 +1823,7 @@ export class LedgerService {
                 where: {
                     AND: [
                         {
+                            voucherType: { not: VoucherType.OPENING_BALANCE },
                             OR: [
                                 ...(bookLedgerIds.length
                                     ? [{
@@ -1649,6 +1900,9 @@ export class LedgerService {
             ledger => sectionByLedgerId.get(ledger.id) === "CASH"
         );
         let primaryCash = cashLedgers.find(
+            ledger => headingKey(ledger.name) === "cash" &&
+                signedOpening(ledger) !== 0
+        ) || cashLedgers.find(
             ledger => headingKey(ledger.name) === "cash" &&
                 ledger.category === LedgerType.JOURNAL
         ) || cashLedgers.find(ledger => headingKey(ledger.name) === "cash")
@@ -1762,6 +2016,8 @@ export class LedgerService {
             const amountsByLedger = new Map<string, { income: number; expense: number }>();
 
             for (const line of displayLines) {
+                const anchor = anchorByLedger.get(line.ledgerId);
+                if (!startDate && anchor && voucher.voucherDate < anchor) continue;
                 const current = amountsByLedger.get(line.ledgerId) || { income: 0, expense: 0 };
                 const amount = money(line.amount);
                 if (line.entryType === EntryType.DEBIT) current.income = money(current.income + amount);
@@ -1864,6 +2120,8 @@ export class LedgerService {
                     : VoucherType.BANK_PAYMENT);
 
             if (!fundIds.has(journal.journalHead.ledgerId)) continue;
+            const journalAnchor = anchorByLedger.get(journal.journalHead.ledgerId);
+            if (!startDate && journalAnchor && journal.journalDate < journalAnchor) continue;
 
             const section = sectionByLedgerId.get(journal.journalHead.ledgerId) || "CASH";
             pushMovement(journal.journalHead.ledgerId, {
@@ -1941,6 +2199,9 @@ export class LedgerService {
                 id: ledger.id,
                 name: ledger.name,
                 code: ledger.code,
+                openingBalanceDate: ledger.openingBalanceDate || null,
+                lastEntryAt: rows.length ? rows[rows.length - 1].sortAt : 0,
+                lastActivityAt: lastActivityByLedger.get(ledger.id) || 0,
                 openingBalance: opening,
                 summary: {
                     openingBalance: opening,
@@ -1963,15 +2224,52 @@ export class LedgerService {
             ];
 
         const groups = sections.map(section => {
-            const sectionLedgers = displayLedgers
-                .filter(ledger => sectionByLedgerId.get(ledger.id) === section.key)
-                .map(statementFor)
-                .filter(ledger =>
-                    ledger.summary.totalTransactions > 0 ||
-                    ledger.summary.openingBalance !== 0 ||
-                    ledger.summary.closingBalance !== 0
-                )
-                .sort((a, b) => a.name.localeCompare(b.name));
+            const sectionLedgers = (() => {
+                const visible = displayLedgers
+                    .filter(ledger => sectionByLedgerId.get(ledger.id) === section.key)
+                    .map(statementFor)
+                    .filter(ledger =>
+                        ledger.summary.totalTransactions > 0 ||
+                        ledger.summary.openingBalance !== 0 ||
+                        ledger.summary.closingBalance !== 0
+                    );
+                const byName = new Map<string, typeof visible>();
+                for (const ledger of visible) {
+                    const key = headingKey(ledger.name);
+                    const list = byName.get(key) || [];
+                    list.push(ledger);
+                    byName.set(key, list);
+                }
+                const asOf = (endDate || startDate || new Date()).getTime();
+                const collapsed = [...byName.values()].map(list => {
+                    if (list.length === 1) return list[0];
+                    return [...list].sort((a, b) => {
+                        const continues = (ledger: typeof a) =>
+                            (ledger.lastActivityAt || 0) > asOf ? 1 : 0;
+                        if (continues(a) !== continues(b)) return continues(b) - continues(a);
+                        const aActive = a.summary.totalTransactions > 0 ? 1 : 0;
+                        const bActive = b.summary.totalTransactions > 0 ? 1 : 0;
+                        if (aActive !== bActive) return bActive - aActive;
+                        const stamp = (ledger: typeof a) => {
+                            const time = ledger.openingBalanceDate
+                                ? new Date(ledger.openingBalanceDate).getTime()
+                                : 0;
+                            return time && time <= asOf + 24 * 60 * 60 * 1000 ? time : 0;
+                        };
+                        if (stamp(a) !== stamp(b)) return stamp(b) - stamp(a);
+                        if ((a.lastActivityAt || 0) !== (b.lastActivityAt || 0)) {
+                            return (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
+                        }
+                        if (a.summary.totalTransactions !== b.summary.totalTransactions) {
+                            return b.summary.totalTransactions - a.summary.totalTransactions;
+                        }
+                        return (b.lastEntryAt || 0) - (a.lastEntryAt || 0);
+                    })[0];
+                });
+                return collapsed
+                    .map(({ openingBalanceDate, lastEntryAt, lastActivityAt, ...ledger }) => ledger)
+                    .sort((a, b) => a.name.localeCompare(b.name));
+            })();
             const openingBalance = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.openingBalance, 0));
             const totalIncome = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalIncome, 0));
             const totalExpense = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalExpense, 0));

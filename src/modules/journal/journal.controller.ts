@@ -316,6 +316,11 @@ export const listJournalHeads = async (
             isActive
         } = (req as any).query;
 
+        const actor = (req as any).user;
+        if (actor?.id) {
+            await JournalService.ensureTallyPrimaryHeads(actor);
+        }
+
         const journalHeads =
             await JournalService.listJournalHeads({
                 search: search as string,

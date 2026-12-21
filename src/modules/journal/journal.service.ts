@@ -63,11 +63,52 @@ import {
     VoucherType
 } from "@prisma/client";
 
-const GROUP_TYPE_LEDGER_CODE: Record<JournalGroupTypeValue, string> = {
-    ASSET: "ASSETS",
-    LIABILITY: "LIABILITIES",
-    EXPENSES: "EXPENSES",
-    INCOME: "INCOME"
+const TYPE_CONTAINER_NAMES = new Set(["assets", "liabilities", "expenses", "income"]);
+
+const TALLY_PRIMARY_HEADS = [
+    "Branch / Divisions",
+    "Capital Account",
+    "Current Assets",
+    "Current Liabilities",
+    "Direct Expenses",
+    "Fixed Assets",
+    "Indirect Expenses",
+    "Indirect Incomes",
+    "Investments",
+    "Loans (Liability)",
+    "Profit & Loss A/c",
+    "Purchase Accounts",
+    "Sales Accounts"
+];
+
+const normalizeHeadName = (value: string) =>
+    value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
+const tallyHeadForType = (
+    groupType: JournalGroupTypeValue | null | undefined,
+    name: string
+) => {
+    const label = normalizeHeadName(name);
+    if (groupType === "ASSET") {
+        if (label.includes("fixed")) return "Fixed Assets";
+        if (label.includes("invest")) return "Investments";
+        return "Current Assets";
+    }
+    if (groupType === "LIABILITY") {
+        if (label.includes("loan")) return "Loans (Liability)";
+        if (label.includes("capital")) return "Capital Account";
+        return "Current Liabilities";
+    }
+    if (groupType === "EXPENSES") {
+        if (label.includes("direct")) return "Direct Expenses";
+        if (label.includes("purchase")) return "Purchase Accounts";
+        return "Indirect Expenses";
+    }
+    if (groupType === "INCOME") {
+        if (label.includes("sales")) return "Sales Accounts";
+        return "Indirect Incomes";
+    }
+    return null;
 };
 
 const parseOptionalBoolean = (value: unknown): boolean | null | undefined => {
@@ -264,6 +305,77 @@ export class JournalService {
 
     }
 
+    private static async rootLedgerGroupByName(name: string) {
+        const groups = await prisma.ledgerGroup.findMany({
+            where: { parentId: null },
+            select: { id: true, code: true, name: true }
+        });
+        const key = normalizeHeadName(name);
+        return groups.find((group) => normalizeHeadName(group.name) === key) || null;
+    }
+
+    /**
+     * A journal type is not a Trial Balance parent. Ledgers land in the
+     * selected Tally head (Current Assets, Fixed Assets, and the rest),
+     * never in Assets, Liabilities, Expenses, or Income.
+     */
+    private static async resolveJournalLedgerGroupCode(
+        dto: CreateJournalHeadDto,
+        parentId: string | null
+    ) {
+        if (dto.groupCode) return dto.groupCode;
+
+        if (parentId) {
+            const parent = await prisma.journalHead.findUnique({
+                where: { id: parentId },
+                include: { ledger: { include: { group: true } } }
+            });
+            const group = parent?.ledger?.group;
+            if (group && !TYPE_CONTAINER_NAMES.has(normalizeHeadName(group.name))) {
+                return group.code;
+            }
+            const typed = tallyHeadForType(parent?.groupType, parent?.name || dto.name);
+            const typedGroup = typed ? await this.rootLedgerGroupByName(typed) : null;
+            if (typedGroup) return typedGroup.code;
+        }
+
+        const named = await this.rootLedgerGroupByName(dto.name.trim());
+        if (named && !TYPE_CONTAINER_NAMES.has(normalizeHeadName(named.name))) {
+            return named.code;
+        }
+
+        const typed = tallyHeadForType(dto.groupType, dto.name);
+        const typedGroup = typed ? await this.rootLedgerGroupByName(typed) : null;
+        if (typedGroup) return typedGroup.code;
+
+        const fallback = dto.type === "INWARD" || dto.type === "BOTH"
+            ? "Indirect Incomes"
+            : "Indirect Expenses";
+        const fallbackGroup = await this.rootLedgerGroupByName(fallback);
+        return fallbackGroup?.code || (dto.type === "INWARD" || dto.type === "BOTH"
+            ? "INDIRECT_INCOME"
+            : "INDIRECT_EXPENSE");
+    }
+
+    /** The Tally primary heads are the journal parents users can classify. */
+    static async ensureTallyPrimaryHeads(actor: any) {
+        for (const name of TALLY_PRIMARY_HEADS) {
+            const existing = await prisma.journalHead.findFirst({
+                where: {
+                    headType: "PARENT",
+                    parentId: null,
+                    name: { equals: name, mode: "insensitive" }
+                },
+                select: { id: true }
+            });
+            if (existing) continue;
+            await this.createJournalHead(actor, {
+                name,
+                headType: "PARENT"
+            });
+        }
+    }
+
     static async createJournalHead(
         actor: any,
         dto: CreateJournalHeadDto
@@ -348,18 +460,31 @@ export class JournalService {
                     equals: dto.name.trim(),
                     mode: "insensitive"
                 }
-            }
+            },
+            include: { group: true }
         });
 
-        const resolvedGroupCode =
-            dto.groupCode ??
-            (groupType
-                ? GROUP_TYPE_LEDGER_CODE[groupType]
-                : type === "INWARD" || type === "BOTH"
-                    ? "INDIRECT_INCOME"
-                    : "INDIRECT_EXPENSE");
+        const resolvedGroupCode = await this.resolveJournalLedgerGroupCode(dto, parentId);
 
-        const ledger = existingLedger ||
+        let ledger = existingLedger;
+        const resolvedGroup = await prisma.ledgerGroup.findUnique({
+            where: { code: resolvedGroupCode },
+            select: { id: true }
+        });
+        if (
+            ledger &&
+            resolvedGroup &&
+            ledger.group &&
+            TYPE_CONTAINER_NAMES.has(normalizeHeadName(ledger.group.name)) &&
+            ledger.groupId !== resolvedGroup.id
+        ) {
+            ledger = await prisma.ledger.update({
+                where: { id: ledger.id },
+                data: { groupId: resolvedGroup.id },
+                include: { group: true }
+            });
+        }
+        ledger = ledger ||
             await LedgerService.createLedgerMaster(actor, {
 
                 name: dto.name.trim(),
