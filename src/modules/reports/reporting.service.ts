@@ -25,7 +25,6 @@ import {
     TALLY_BANK_ACCOUNT_NAMES
 } from "./tally-bank-accounts.allowlist";
 import { buildDuplicateLedgerGroupDisplayMap } from "../accounting/ledger/ledger-group-display";
-import { nestJournalChart, type JournalCategorySplit } from "./journal-chart-trial-balance";
 
 const PURCHASE_TB_VOUCHER_TYPES: VoucherType[] = [
     VoucherType.PURCHASE,
@@ -3113,6 +3112,17 @@ export class ReportingService {
             duplicateDisplayGroupById.set(indirectExpenseGroup.id, indirectExpensesGroup.id);
         }
 
+        const directExpensesGroup = ledgerGroups.find(group =>
+            String(group.name).trim().replace(/\s+/g, " ").toLowerCase() === "direct expenses" &&
+            !group.parentId
+        );
+        const directExpenseGroup = ledgerGroups.find(group =>
+            String(group.name).trim().replace(/\s+/g, " ").toLowerCase() === "direct expense"
+        );
+        if (directExpensesGroup && directExpenseGroup) {
+            duplicateDisplayGroupById.set(directExpenseGroup.id, directExpensesGroup.id);
+        }
+
         // Merge the singular system group with the imported Tally group so
         // "Indirect Income" and "Indirect Incomes" are rendered as one head.
         const indirectIncomesGroup = ledgerGroups.find(group =>
@@ -3444,6 +3454,31 @@ export class ReportingService {
                 const displayedId = displayGroupId(group.id);
                 group = groupById.get(displayedId) || group;
             }
+
+            // Assets, Liabilities, Expenses, and Income are journal types.
+            // A ledger sitting on one of those groups is shown under the
+            // matching Tally head instead.
+            const typeContainerName = String(group?.name || "").trim().replace(/\s+/g, " ").toLowerCase();
+            const typeContainerCode = String(group?.code || "").toUpperCase();
+            const isTypeContainer =
+                ["assets", "liabilities", "expenses", "income"].includes(typeContainerName) ||
+                ["ASSETS", "LIABILITIES", "EXPENSES", "INCOME"].includes(typeContainerCode);
+            if (group && isTypeContainer && !String(row.ledgerCode || "").startsWith("TB_HIDDEN")) {
+                const targetName =
+                    typeContainerName === "assets" || typeContainerCode === "ASSETS"
+                        ? "current assets"
+                        : typeContainerName === "liabilities" || typeContainerCode === "LIABILITIES"
+                            ? "current liabilities"
+                            : typeContainerName === "income" || typeContainerCode === "INCOME"
+                                ? "indirect incomes"
+                                : "indirect expenses";
+                const target = ledgerGroups.find(candidate =>
+                    !candidate.parentId &&
+                    String(candidate.name || "").trim().replace(/\s+/g, " ").toLowerCase() === targetName
+                );
+                if (target) group = groupById.get(displayGroupId(target.id)) || target;
+            }
+
             const parentGroup = group?.parentId
                 ? groupById.get(group.parentId)
                 : undefined;
@@ -3662,116 +3697,23 @@ export class ReportingService {
             else rootNodes.push(node);
         }
 
-        // Tally presents Direct Expenses and Indirect Expenses as the two
-        // expense heads. The generic Expenses container is only an internal
-        // parent group and must not be rendered as a third trial-balance head.
-        const expenseContainerIndex = rootNodes.findIndex(
-            node => String(node.name || "").trim().toLowerCase() === "expenses"
-        );
-        if (expenseContainerIndex >= 0) {
-            const [expenseContainer] = rootNodes.splice(expenseContainerIndex, 1);
-            for (const child of expenseContainer.children || []) {
+        // Assets, Liabilities, Expenses, and Income are types on a journal
+        // head. They are never Trial Balance parents. Their children stay
+        // under the Tally heads they were already moved to.
+        const typeContainerNames = new Set(["assets", "liabilities", "expenses", "income"]);
+        for (let index = rootNodes.length - 1; index >= 0; index -= 1) {
+            const name = String(rootNodes[index].name || "").trim().toLowerCase();
+            if (!typeContainerNames.has(name)) continue;
+            const [container] = rootNodes.splice(index, 1);
+            for (const child of container.children || []) {
                 child.parentId = null;
                 rootNodes.push(child);
             }
         }
 
-        // Tally presents Indirect Income as the report head.  Income is only
-        // the generic internal parent for that branch and must not be shown
-        // as a separate trial-balance head.
-        const incomeContainerIndex = rootNodes.findIndex(
-            node => String(node.name || "").trim().toLowerCase() === "income"
-        );
-        if (incomeContainerIndex >= 0) {
-            const [incomeContainer] = rootNodes.splice(incomeContainerIndex, 1);
-            for (const child of incomeContainer.children || []) {
-                child.parentId = null;
-                rootNodes.push(child);
-            }
-        }
-
-        const chartHeads = await prisma.journalHead.findMany({
-            where: {
-                OR: [
-                    { groupType: { not: null } },
-                    { headType: "SUBHEAD" },
-                    { parentId: { not: null } }
-                ]
-            },
-            select: {
-                id: true,
-                name: true,
-                headType: true,
-                parentId: true,
-                groupType: true,
-                ledgerId: true,
-                categories: {
-                    where: { isActive: true },
-                    select: { id: true, name: true }
-                }
-            }
-        });
-        const knownChartHeadIds = new Set(chartHeads.map((head) => head.id));
-        const missingParentIds = [...new Set(
-            chartHeads
-                .map((head) => head.parentId)
-                .filter((id): id is string => Boolean(id && !knownChartHeadIds.has(id)))
-        )];
-        if (missingParentIds.length > 0) {
-            const missingParents = await prisma.journalHead.findMany({
-                where: { id: { in: missingParentIds } },
-                select: {
-                    id: true,
-                    name: true,
-                    headType: true,
-                    parentId: true,
-                    groupType: true,
-                    ledgerId: true,
-                    categories: {
-                        where: { isActive: true },
-                        select: { id: true, name: true }
-                    }
-                }
-            });
-            chartHeads.push(...missingParents);
-        }
-        const chartHeadIds = chartHeads.map((head) => head.id);
-        const categorizedJournals = chartHeadIds.length === 0
-            ? []
-            : await prisma.journal.findMany({
-                where: {
-                    status: JournalStatus.APPROVED,
-                    categoryId: { not: null },
-                    journalHeadId: { in: chartHeadIds },
-                    journalDate: { gte: startDate, lte: endDate },
-                    ...(branchId ? { branchId } : {})
-                },
-                select: {
-                    journalHeadId: true,
-                    categoryId: true,
-                    amount: true,
-                    direction: true,
-                    category: { select: { name: true } }
-                }
-            });
-        const splitsByHeadId = new Map<string, JournalCategorySplit[]>();
-        for (const journal of categorizedJournals) {
-            if (!journal.journalHeadId || !journal.categoryId) continue;
-            const amount = Number(journal.amount || 0);
-            if (!(amount > 0)) continue;
-            const list = splitsByHeadId.get(journal.journalHeadId) || [];
-            const name = journal.category?.name || "Ledger";
-            let split = list.find((item) => item.categoryId === journal.categoryId);
-            if (!split) {
-                split = { categoryId: journal.categoryId, name, debit: 0, credit: 0 };
-                list.push(split);
-                splitsByHeadId.set(journal.journalHeadId, list);
-            }
-            if (journal.direction === JournalDirection.OUTWARD) split.debit += amount;
-            else if (journal.direction === JournalDirection.INWARD) split.credit += amount;
-        }
-        nestJournalChart(rootNodes, rows, chartHeads, splitsByHeadId);
-
+        // Trial Balance follows the Ledger Group tree, the same hierarchy as
+        // the Tally trial balance. Journal heads, subgroups, and categories
+        // stay on the journal records and are not used to move or split ledgers.
         const finalizeNode = (node: any, level: number) => {
             node.level = level;
             node.children.sort((a: any, b: any) => {
