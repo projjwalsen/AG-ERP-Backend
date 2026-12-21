@@ -445,6 +445,24 @@ router.get(
  *           RECEIVABLE = Customer owes money.
  *           PAYABLE = Company owes money.
  *
+ *       - in: query
+ *         name: startDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date
+ *           example: "2025-04-01"
+ *         description: Period start. Defaults to 2025-04-01 when omitted.
+ *
+ *       - in: query
+ *         name: endDate
+ *         required: false
+ *         schema:
+ *           type: string
+ *           format: date
+ *           example: "2026-03-31"
+ *         description: Period end. Defaults to 2026-03-31 when omitted.
+ *
  *     responses:
  *       200:
  *         description: Outstanding report generated successfully.

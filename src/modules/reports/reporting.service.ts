@@ -5717,6 +5717,22 @@ export class ReportingService {
         return this.agingDaysAsOn(layers[0].date, asOn);
     }
 
+    /**
+     * AP/AR period. Missing dates use FY 2025-26: 1 Apr 2025 to 31 Mar 2026.
+     */
+    private static resolveOutstandingPeriod(startDate?: string, endDate?: string) {
+        const start = String(startDate || "2025-04-01").trim().slice(0, 10);
+        const end = String(endDate || "2026-03-31").trim().slice(0, 10);
+        const ymd = /^\d{4}-\d{2}-\d{2}$/;
+        if (!ymd.test(start) || !ymd.test(end)) {
+            throw new ApiError("startDate and endDate must be YYYY-MM-DD", 400);
+        }
+        if (start > end) {
+            throw new ApiError("startDate cannot be after endDate", 400);
+        }
+        return { startDate: start, endDate: end };
+    }
+
     static async getOutstandingReport(
         actor: any,
         query?: {
@@ -5765,10 +5781,12 @@ export class ReportingService {
             ? ["Sundry Debtors", "Sundry Debtor"]
             : ["Sundry Creditors", "Sundry Creditor"];
 
+        const periodQuery = this.resolveOutstandingPeriod(query?.startDate, query?.endDate);
+
         const trialBalance = await this.getTrialBalanceReport(actor, {
             branchId,
-            startDate: query?.startDate || "2025-04-01",
-            endDate: query?.endDate || "2026-03-31",
+            startDate: periodQuery.startDate,
+            endDate: periodQuery.endDate,
             includeZero: false
         });
 
@@ -5832,13 +5850,9 @@ export class ReportingService {
             closingBalance: amount(rows.reduce((sum, row) => sum + amount(row.closingBalance), 0))
         };
 
-        const periodStart = trialBalance.diagnostics?.period?.startDate
-            ? new Date(trialBalance.diagnostics.period.startDate)
-            : new Date(2025, 3, 1);
-        const periodEnd = trialBalance.diagnostics?.period?.endDate
-            ? new Date(trialBalance.diagnostics.period.endDate)
-            : new Date(2026, 2, 31, 23, 59, 59, 999);
-        const lastDateYmd = String(query?.endDate || "2026-03-31").slice(0, 10);
+        const periodStart = new Date(`${periodQuery.startDate}T00:00:00`);
+        const periodEnd = new Date(`${periodQuery.endDate}T23:59:59.999`);
+        const lastDateYmd = periodQuery.endDate;
         const [asOnYear, asOnMonth, asOnDay] = lastDateYmd.split("-").map(Number);
         const asOnDate = new Date(Date.UTC(asOnYear, asOnMonth - 1, asOnDay, 18, 29, 59, 999));
 
@@ -5959,8 +5973,8 @@ export class ReportingService {
             group: isPayable ? "Sundry Debtors" : "Sundry Creditors",
             branchHeading: `${company} (from ${formatPeriodPart(periodStart)})`,
             period: {
-                startDate: periodStart,
-                endDate: periodEnd,
+                startDate: periodQuery.startDate,
+                endDate: periodQuery.endDate,
                 label: periodLabel
             },
             layout: {
