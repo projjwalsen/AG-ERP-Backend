@@ -6,10 +6,6 @@ export const inventorySummaryColumns: ExportColumn<any>[] = [
         key: "name"
     },
     {
-        header: "SKU",
-        key: "sku"
-    },
-    {
         header: "Total Stock KG",
         key: "totalStockKG"
     },

@@ -9,6 +9,7 @@ import {
     calculateTrialBalanceAmounts,
     effectiveMovementStart,
     hasTrialBalanceActivity,
+    keepBankAccountTrialBalanceRow,
     openingAppliesAt,
     resolveTrialBalancePeriod,
     sumTrialBalanceEntryGroups
@@ -24,6 +25,7 @@ import {
     TALLY_BANK_ACCOUNT_NAMES
 } from "./tally-bank-accounts.allowlist";
 import { buildDuplicateLedgerGroupDisplayMap } from "../accounting/ledger/ledger-group-display";
+import { nestJournalChart, type JournalCategorySplit } from "./journal-chart-trial-balance";
 
 const PURCHASE_TB_VOUCHER_TYPES: VoucherType[] = [
     VoucherType.PURCHASE,
@@ -978,7 +980,14 @@ export class ReportingService {
                         name: { in: TALLY_BANK_ACCOUNT_NAMES, mode: "insensitive" },
                         OR: [{ branchId }, { entries: { some: { branchId } } }]
                     } as Prisma.LedgerWhereInput]
-                    : [])
+                    : []),
+                {
+                    // Bank chosen on a receipt or payment. Its voucher is
+                    // the balance; include the ledger even when the name is
+                    // not on the imported Tally bank list.
+                    code: { startsWith: "BANK-ACCOUNT-" },
+                    ...(branchId ? { branchId } : {})
+                }
             ]
         };
 
@@ -3457,6 +3466,14 @@ export class ReportingService {
          * ============================================================
          */
 
+        const operationalBankAccountNumbers =
+            branchId === TALLY_BANK_ACCOUNT_BRANCH_ID
+                ? (await prisma.bankAccount.findMany({
+                    where: { branchId, isActive: true },
+                    select: { accountNumber: true }
+                })).map(account => account.accountNumber)
+                : [];
+
         const filteredRows =
             rowsWithHierarchy.filter(row => {
                 if (branchId === TALLY_BANK_ACCOUNT_BRANCH_ID) {
@@ -3466,6 +3483,9 @@ export class ReportingService {
                             String(group.name).trim().toUpperCase() === "BANK ACCOUNTS") {
                             if (!TALLY_BANK_ACCOUNT_ALLOWLIST.has(
                                 normalizeTallyBankAccountName(row.account)
+                            ) && !keepBankAccountTrialBalanceRow(
+                                { account: row.account, ledgerCode: row.ledgerCode },
+                                operationalBankAccountNumbers
                             )) return false;
                             break;
                         }
@@ -3669,6 +3689,88 @@ export class ReportingService {
                 rootNodes.push(child);
             }
         }
+
+        const chartHeads = await prisma.journalHead.findMany({
+            where: {
+                OR: [
+                    { groupType: { not: null } },
+                    { headType: "SUBHEAD" },
+                    { parentId: { not: null } }
+                ]
+            },
+            select: {
+                id: true,
+                name: true,
+                headType: true,
+                parentId: true,
+                groupType: true,
+                ledgerId: true,
+                categories: {
+                    where: { isActive: true },
+                    select: { id: true, name: true }
+                }
+            }
+        });
+        const knownChartHeadIds = new Set(chartHeads.map((head) => head.id));
+        const missingParentIds = [...new Set(
+            chartHeads
+                .map((head) => head.parentId)
+                .filter((id): id is string => Boolean(id && !knownChartHeadIds.has(id)))
+        )];
+        if (missingParentIds.length > 0) {
+            const missingParents = await prisma.journalHead.findMany({
+                where: { id: { in: missingParentIds } },
+                select: {
+                    id: true,
+                    name: true,
+                    headType: true,
+                    parentId: true,
+                    groupType: true,
+                    ledgerId: true,
+                    categories: {
+                        where: { isActive: true },
+                        select: { id: true, name: true }
+                    }
+                }
+            });
+            chartHeads.push(...missingParents);
+        }
+        const chartHeadIds = chartHeads.map((head) => head.id);
+        const categorizedJournals = chartHeadIds.length === 0
+            ? []
+            : await prisma.journal.findMany({
+                where: {
+                    status: JournalStatus.APPROVED,
+                    categoryId: { not: null },
+                    journalHeadId: { in: chartHeadIds },
+                    journalDate: { gte: startDate, lte: endDate },
+                    ...(branchId ? { branchId } : {})
+                },
+                select: {
+                    journalHeadId: true,
+                    categoryId: true,
+                    amount: true,
+                    direction: true,
+                    category: { select: { name: true } }
+                }
+            });
+        const splitsByHeadId = new Map<string, JournalCategorySplit[]>();
+        for (const journal of categorizedJournals) {
+            if (!journal.journalHeadId || !journal.categoryId) continue;
+            const amount = Number(journal.amount || 0);
+            if (!(amount > 0)) continue;
+            const list = splitsByHeadId.get(journal.journalHeadId) || [];
+            const name = journal.category?.name || "Ledger";
+            let split = list.find((item) => item.categoryId === journal.categoryId);
+            if (!split) {
+                split = { categoryId: journal.categoryId, name, debit: 0, credit: 0 };
+                list.push(split);
+                splitsByHeadId.set(journal.journalHeadId, list);
+            }
+            if (journal.direction === JournalDirection.OUTWARD) split.debit += amount;
+            else if (journal.direction === JournalDirection.INWARD) split.credit += amount;
+        }
+        nestJournalChart(rootNodes, rows, chartHeads, splitsByHeadId);
 
         const finalizeNode = (node: any, level: number) => {
             node.level = level;
@@ -5467,7 +5569,7 @@ export class ReportingService {
             batches.map(batch => ({
 
                 productCode:
-                    batch.product.sku,
+                    batch.product.id,
 
                 productName:
                     batch.product.name,
@@ -5615,6 +5717,22 @@ export class ReportingService {
         return this.agingDaysAsOn(layers[0].date, asOn);
     }
 
+    /**
+     * AP/AR period. Missing dates use FY 2025-26: 1 Apr 2025 to 31 Mar 2026.
+     */
+    private static resolveOutstandingPeriod(startDate?: string, endDate?: string) {
+        const start = String(startDate || "2025-04-01").trim().slice(0, 10);
+        const end = String(endDate || "2026-03-31").trim().slice(0, 10);
+        const ymd = /^\d{4}-\d{2}-\d{2}$/;
+        if (!ymd.test(start) || !ymd.test(end)) {
+            throw new ApiError("startDate and endDate must be YYYY-MM-DD", 400);
+        }
+        if (start > end) {
+            throw new ApiError("startDate cannot be after endDate", 400);
+        }
+        return { startDate: start, endDate: end };
+    }
+
     static async getOutstandingReport(
         actor: any,
         query?: {
@@ -5663,10 +5781,12 @@ export class ReportingService {
             ? ["Sundry Debtors", "Sundry Debtor"]
             : ["Sundry Creditors", "Sundry Creditor"];
 
+        const periodQuery = this.resolveOutstandingPeriod(query?.startDate, query?.endDate);
+
         const trialBalance = await this.getTrialBalanceReport(actor, {
             branchId,
-            startDate: query?.startDate || "2025-04-01",
-            endDate: query?.endDate || "2026-03-31",
+            startDate: periodQuery.startDate,
+            endDate: periodQuery.endDate,
             includeZero: false
         });
 
@@ -5730,13 +5850,9 @@ export class ReportingService {
             closingBalance: amount(rows.reduce((sum, row) => sum + amount(row.closingBalance), 0))
         };
 
-        const periodStart = trialBalance.diagnostics?.period?.startDate
-            ? new Date(trialBalance.diagnostics.period.startDate)
-            : new Date(2025, 3, 1);
-        const periodEnd = trialBalance.diagnostics?.period?.endDate
-            ? new Date(trialBalance.diagnostics.period.endDate)
-            : new Date(2026, 2, 31, 23, 59, 59, 999);
-        const lastDateYmd = String(query?.endDate || "2026-03-31").slice(0, 10);
+        const periodStart = new Date(`${periodQuery.startDate}T00:00:00`);
+        const periodEnd = new Date(`${periodQuery.endDate}T23:59:59.999`);
+        const lastDateYmd = periodQuery.endDate;
         const [asOnYear, asOnMonth, asOnDay] = lastDateYmd.split("-").map(Number);
         const asOnDate = new Date(Date.UTC(asOnYear, asOnMonth - 1, asOnDay, 18, 29, 59, 999));
 
@@ -5857,8 +5973,8 @@ export class ReportingService {
             group: isPayable ? "Sundry Debtors" : "Sundry Creditors",
             branchHeading: `${company} (from ${formatPeriodPart(periodStart)})`,
             period: {
-                startDate: periodStart,
-                endDate: periodEnd,
+                startDate: periodQuery.startDate,
+                endDate: periodQuery.endDate,
                 label: periodLabel
             },
             layout: {

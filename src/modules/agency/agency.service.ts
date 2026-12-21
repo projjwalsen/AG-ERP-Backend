@@ -3,16 +3,41 @@ import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { getGSTStateCode, isValidIndianMobileNumber, isValidIndianPincode } from "../../core/utils/loc.utils";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { lookupAgencyGstin } from "../gst/ewaybill.client";
+import { emptyGstMetadata, type AgencyGstMetadata } from "../gst/gstin-details";
+import { resolveAgencyCreditTerms } from "./agency-credit";
 
 export type AgencyBranchInput = {
     branchId: string;
     openingBalance?: number;
 };
 
+const agencyGstSelect = {
+    gstLegalName: true,
+    gstTradeName: true,
+    gstStatus: true,
+    gstTaxpayerType: true,
+    gstRegistrationDate: true,
+    gstBlockStatus: true,
+    gstAddress: true,
+    gstStateCode: true,
+    gstPinCode: true,
+    gstVerifiedAt: true,
+} as const;
+
+const agencyCreditSelect = {
+    creditPeriodEnabled: true,
+    creditPeriodDays: true,
+    creditLimitEnabled: true,
+    creditLimit: true,
+} as const;
+
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
 export type CreateAgencyInput = {
     name: string;
     type: AgencyType;
-    gstin: string;
+    gstin?: string | null;
 
     contactPerson: string;
     mobileNumber: string;
@@ -25,12 +50,37 @@ export type CreateAgencyInput = {
     stateCode: string;
     pinCode: string;
     panNo?: string;
+    isTdsApplicable?: boolean | null;
+    isTcsApplicable?: boolean | null;
+
+    creditPeriodEnabled?: boolean;
+    creditPeriodDays?: number | null;
+    creditLimitEnabled?: boolean;
+    creditLimit?: number | null;
 
     branches?: AgencyBranchInput[];
 }
 
 type UpdateAgencyInput = Omit<Partial<CreateAgencyInput>, "branches"> & {
     branches?: AgencyBranchInput[];
+};
+
+function assertGstinShape(gstin: string, stateCode: string | null) {
+    if (!GSTIN_REGEX.test(gstin)) {
+        throw new ApiError("Invalid GSTIN format", 400);
+    }
+
+    if (stateCode && gstin.substring(0, 2) !== stateCode) {
+        throw new ApiError("GSTIN state code mismatch", 400);
+    }
+}
+
+const parseYesNo = (value: unknown): boolean | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null || value === "") return null;
+    if (value === true || value === "yes" || value === "true" || value === "YES") return true;
+    if (value === false || value === "no" || value === "false" || value === "NO") return false;
+    return null;
 };
 
 
@@ -60,26 +110,7 @@ export class AgencyService {
         }
 
         if (normalizeGstin) {
-
-            const GSTIN_REGEX =
-                /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-
-            if (!GSTIN_REGEX.test(normalizeGstin)) {
-                throw new ApiError("Invalid GSTIN format", 400);
-            }
-
-            const gstStateCode =
-                normalizeGstin.substring(0, 2);
-
-            if (
-                derivedCode &&
-                gstStateCode !== derivedCode
-            ) {
-                throw new ApiError(
-                    "GSTIN state code mismatch",
-                    400
-                );
-            }
+            assertGstinShape(normalizeGstin, derivedCode);
 
             const existingGSTIN = await prisma.agency.findUnique({
                 where: { gstin: normalizeGstin },
@@ -136,12 +167,17 @@ export class AgencyService {
             throw new ApiError("Invalid mobile number format", 400);
         }
 
+        const gstMetadata = normalizeGstin
+            ? await lookupAgencyGstin(normalizeGstin)
+            : emptyGstMetadata();
+
         const agency = await prisma.$transaction(async (tx) => {
             const createdAgency = await tx.agency.create({
                 data: {
                     name: payload.name.trim(),
                     type: payload.type,
-                    gstin: normalizeGstin,
+                    gstin: normalizeGstin || null,
+                    ...gstMetadata,
                     contactPerson: payload.contactPerson?.trim(),
                     mobileNumber: payload.mobileNumber?.trim(),
                     email: payload.email?.trim(),
@@ -152,6 +188,9 @@ export class AgencyService {
                     stateCode: derivedCode,
                     pinCode: payload.pinCode?.trim(),
                     panNo,
+                    ...resolveAgencyCreditTerms(payload, { defaults: true }),
+                    isTdsApplicable: parseYesNo(payload.isTdsApplicable) ?? null,
+                    isTcsApplicable: parseYesNo(payload.isTcsApplicable) ?? null,
 
                     isActive: true,
                 },
@@ -160,6 +199,8 @@ export class AgencyService {
                     name: true,
                     type: true,
                     gstin: true,
+                    ...agencyGstSelect,
+                    ...agencyCreditSelect,
                     contactPerson: true,
                     mobileNumber: true,
                     email: true,
@@ -170,6 +211,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     createdAt: true,
                 }
@@ -266,6 +309,8 @@ export class AgencyService {
                     name: true,
                     type: true,
                     gstin: true,
+                    ...agencyGstSelect,
+                    ...agencyCreditSelect,
                     contactPerson: true,
                     mobileNumber: true,
                     email: true,
@@ -276,6 +321,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     branches: {
                         select: {
@@ -364,6 +411,8 @@ export class AgencyService {
                 name: true,
                 type: true,
                 gstin: true,
+                ...agencyGstSelect,
+                    ...agencyCreditSelect,
 
                 contactPerson: true,
                 mobileNumber: true,
@@ -376,6 +425,8 @@ export class AgencyService {
                 stateCode: true,
                 pinCode: true,
                 panNo: true,
+                isTdsApplicable: true,
+                isTcsApplicable: true,
 
                 isActive: true,
                 createdAt: true,
@@ -435,7 +486,10 @@ export class AgencyService {
             throw new ApiError("Invalid Agency Type", 400);
         }
 
-        const normalizeGstin = payload.gstin?.trim().toUpperCase();
+        const gstinWasSubmitted = payload.gstin !== undefined;
+        const normalizeGstin = typeof payload.gstin === "string"
+            ? payload.gstin.trim().toUpperCase()
+            : "";
         const normalizedState = payload.state
             ?.trim();
 
@@ -450,38 +504,33 @@ export class AgencyService {
             );
         }
 
-        if (
-            normalizeGstin &&
-            normalizeGstin !== existingAgency.gstin
-        ) {
+        let gstWrite: (AgencyGstMetadata & { gstin: string | null }) | undefined;
+        if (gstinWasSubmitted) {
+            if (!normalizeGstin) {
+                gstWrite = {
+                    gstin: null,
+                    ...emptyGstMetadata(),
+                };
+            } else {
+                assertGstinShape(normalizeGstin, derivedStateCode);
 
-            const GSTIN_REGEX =
-                /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+                if (normalizeGstin !== existingAgency.gstin) {
+                    const existingGSTIN = await prisma.agency.findFirst({
+                        where: {
+                            gstin: normalizeGstin,
+                            NOT: {
+                                id: agencyId,
+                            },
+                        },
+                    });
 
-            if (!GSTIN_REGEX.test(normalizeGstin)) {
-                throw new ApiError("Invalid GSTIN format", 400);
-            }
-
-            const gstStateCode = normalizeGstin.substring(0, 2);
-
-            if(derivedStateCode && gstStateCode !== derivedStateCode) {
-                throw new ApiError("GSTIN state code mismatch", 400);
-            }
-
-            const existingGSTIN = await prisma.agency.findFirst({
-                where: {
-                    gstin: normalizeGstin,
-                    NOT: {
-                        id: agencyId,
-                    },
-                },
-            });
-
-            if (existingGSTIN) {
-                throw new ApiError(
-                    "Another agency with this GSTIN already exists",
-                    409
-                );
+                    if (existingGSTIN) {
+                        throw new ApiError(
+                            "Another agency with this GSTIN already exists",
+                            409
+                        );
+                    }
+                }
             }
         }
 
@@ -531,13 +580,20 @@ export class AgencyService {
             throw new ApiError("Invalid PAN format", 400);
         }
 
+        if (gstinWasSubmitted && normalizeGstin) {
+            gstWrite = {
+                gstin: normalizeGstin,
+                ...(await lookupAgencyGstin(normalizeGstin)),
+            };
+        }
+
         const updatedAgency = await prisma.$transaction(async (tx) => {
              const agency = await tx.agency.update({
                 where: { id: agencyId },
                 data: {
                     name: payload.name,
                     type: payload.type,
-                    gstin: normalizeGstin,
+                    ...gstWrite,
 
                     contactPerson: payload.contactPerson,
                     mobileNumber: payload.mobileNumber,
@@ -550,12 +606,21 @@ export class AgencyService {
                     stateCode: derivedStateCode,
                     pinCode: payload.pinCode,
                     panNo,
+                    ...resolveAgencyCreditTerms(payload, { defaults: false }),
+                    ...(parseYesNo(payload.isTdsApplicable) !== undefined
+                        ? { isTdsApplicable: parseYesNo(payload.isTdsApplicable) }
+                        : {}),
+                    ...(parseYesNo(payload.isTcsApplicable) !== undefined
+                        ? { isTcsApplicable: parseYesNo(payload.isTcsApplicable) }
+                        : {}),
                 },
                 select: {
                     id: true,
                     name: true,
                     type: true,
                     gstin: true,
+                    ...agencyGstSelect,
+                    ...agencyCreditSelect,
                     contactPerson: true,
                     mobileNumber: true,
                     email: true,
@@ -566,6 +631,8 @@ export class AgencyService {
                     stateCode: true,
                     pinCode: true,
                     panNo: true,
+                    isTdsApplicable: true,
+                    isTcsApplicable: true,
                     isActive: true,
                     updatedAt: true,
                 },

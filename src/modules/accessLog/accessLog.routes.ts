@@ -37,7 +37,7 @@ router.use(authMiddleware);
  *         name: module
  *         schema:
  *           type: string
- *         description: PURCHASE, PURCHASE_ORDER, SALE, JOURNAL, MANUFACTURING, AGENCY, IMPORT
+ *         description: PURCHASE, PURCHASE_ORDER, SALE, SALES_ORDER, JOURNAL, MANUFACTURING, AGENCY, IMPORT
  *       - in: query
  *         name: operation
  *         schema:

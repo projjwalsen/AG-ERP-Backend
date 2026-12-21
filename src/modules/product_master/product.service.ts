@@ -1,15 +1,14 @@
-import { ProductType, ProductUnit } from "@prisma/client";
+import { ProductType, ProductUnit, ProductUsage } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { convertKGToLTR } from "../../core/utils/density.utils";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
-import { ManufacturingService } from "../manufacturing/manufacturing.service";
 
 type CreateProductPayload = {
-    sku: string;
     name: string;
     category: string;
     productType?: ProductType;
+    usageType?: ProductUsage;
     description?: string;
     disclaimer?: string;
 
@@ -23,12 +22,6 @@ type CreateProductPayload = {
     openingStockKG?: number;
 
     sellPricePerUnit: number;
-    recipe?: {
-        outputQuantity: number;
-        outputUnit: ProductUnit;
-        items: { productId: string; quantity: number; unit: ProductUnit }[];
-        remarks?: string;
-    };
 }
 
 type UpdateProductPayload = Partial<CreateProductPayload>;
@@ -47,9 +40,9 @@ export class ProductService {
                 401
             )
         }
-        if(!payload.sku || !payload.name || !payload.category || !payload.baseUnit){
+        if(!payload.name || !payload.category || !payload.baseUnit){
             throw new ApiError(
-                "Missing required fields: sku, name, category, baseUnit",
+                "Missing required fields: name, category, baseUnit",
                 400
             )
         }
@@ -73,19 +66,6 @@ export class ProductService {
                     ).toFixed(2)
                 );
         }
-        const normalizedSKU = payload.sku.trim().toUpperCase();
-
-        const existingProduct = await prisma.product.findUnique({
-            where: { sku: normalizedSKU }
-        });
-
-        if(existingProduct){
-            throw new ApiError(
-                "Product with the same SKU already exists",
-                400
-            )
-        }
-
         if(payload.density !== undefined && payload.density <= 0){
             throw new ApiError(
                 "Density must be greater than 0",
@@ -121,22 +101,17 @@ export class ProductService {
         const previewLTR = payload.density ? convertKGToLTR(1000, payload.density) : null;
 
         const productType = payload.productType || ProductType.PURCHASED;
-        const shouldCreateRecipe = productType === ProductType.MANUFACTURED || productType === ProductType.BOTH;
+        const usageType = payload.usageType === ProductUsage.WASTAGE
+            ? ProductUsage.WASTAGE
+            : ProductUsage.NORMAL;
 
-        if (shouldCreateRecipe && !payload.recipe) {
-            throw new ApiError(
-                "Recipe payload is required for manufactured products",
-                400
-            );
-        }
-
-        const { product, recipe } = await prisma.$transaction(async tx => {
+        const product = await prisma.$transaction(async tx => {
             const product = await tx.product.create({
                 data: {
-                    sku: normalizedSKU,
                     name: payload.name.trim(),
                     category: payload.category.trim(),
                     productType,
+                    usageType,
                     description: payload.description?.trim() || null,
                     disclaimer: payload.disclaimer?.trim() || null,
                     hsnNo: payload.hsnNo,
@@ -152,10 +127,10 @@ export class ProductService {
                 },
                 select: {
                     id: true,
-                    sku: true,
                     name: true,
                     category: true,
                     productType: true,
+                    usageType: true,
                     description: true,
                     disclaimer: true,
                     baseUnit: true,
@@ -177,16 +152,11 @@ export class ProductService {
                 tx
             );
 
-            const recipe = shouldCreateRecipe && payload.recipe
-                ? await ManufacturingService.createRecipeForProduct(actor, product.id, payload.recipe, tx, { autoApprove: true })
-                : null;
-
-            return { product, recipe };
+            return product;
         });
 
         return {
             ...product,
-            recipe,
             conversionPreview: payload.density ? {
                 sampleKg: 1000,
                 equivalentLtr: previewLTR!,
@@ -229,7 +199,6 @@ export class ProductService {
             ...(search && {
                 OR: [
                     { name: { contains: search, mode: "insensitive" as const } },
-                    { sku:  { contains: search, mode: "insensitive" as const } },
                 ]
             })
         };
@@ -244,10 +213,10 @@ export class ProductService {
 
                 select: {
                     id: true,
-                    sku: true,
                     name: true,
                     category: true,
                     productType: true,
+                    usageType: true,
                     description: true,
                     disclaimer: true,
                     baseUnit: true,
@@ -268,7 +237,6 @@ export class ProductService {
                                         select: {
                                             id: true,
                                             name: true,
-                                            sku: true
                                         }
                                     }
                                 }
@@ -333,10 +301,10 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 productType: true,
+                usageType: true,
                 description: true,
                 disclaimer: true,
                 baseUnit: true,
@@ -400,20 +368,7 @@ export class ProductService {
             )
         }
 
-        const normalizedSKU = payload.sku?.trim().toUpperCase();
         const normalizedPrice = payload.sellPricePerUnit !== undefined ? Number(payload.sellPricePerUnit) : undefined;
-        if(normalizedSKU && normalizedSKU !== existingProduct.sku){
-            const existingProductWithSKU = await prisma.product.findUnique({
-                where: { sku: normalizedSKU }
-            });
-
-            if(existingProductWithSKU){
-                throw new ApiError(
-                    "Product with this SKU already exists",
-                    400
-                )
-            }
-        }
 
         if (
             payload.density !== undefined &&
@@ -484,10 +439,16 @@ export class ProductService {
         const updatedProduct = await prisma.product.update({
             where: { id: productId },
             data: {
-                sku: normalizedSKU,
                 name: payload.name?.trim(),
                 category: payload.category?.trim(),
                 productType: payload.productType,
+                ...(payload.usageType
+                    ? {
+                        usageType: payload.usageType === ProductUsage.WASTAGE
+                            ? ProductUsage.WASTAGE
+                            : ProductUsage.NORMAL
+                    }
+                    : {}),
                 description: payload.description?.trim() || null,
                 disclaimer: payload.disclaimer?.trim() || null,
                 baseUnit: payload.baseUnit,
@@ -501,10 +462,10 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 productType: true,
+                usageType: true,
                 description: true,
                 disclaimer: true,
                 baseUnit: true,
@@ -582,7 +543,6 @@ export class ProductService {
             },
             select: {
                 id: true,
-                sku: true,
                 name: true,
                 category: true,
                 isActive: true,

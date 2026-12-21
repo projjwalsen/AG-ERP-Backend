@@ -1,4 +1,4 @@
-import { OutstandingType, ProductUnit } from "@prisma/client";
+import { OutstandingType, ProductUnit, TransactionDirection } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
@@ -8,7 +8,15 @@ import { InvoiceRenderer } from "../../core/utils/invoiceRenderer";
 import { randomUUID } from "crypto";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { TransactionService } from "../transaction/transac.service";
+import { JournalService } from "../journal/journal.service";
 import { buildSaleNarration } from "../../core/utils/narration";
+import {
+    attachmentPublicMeta,
+    deleteInvoiceAttachment,
+    resolveInvoiceAttachmentPath,
+    saveInvoiceAttachment
+} from "../../core/utils/localAttachmentStorage";
 
 /**
  * GST split rule: the branch state code is taken from the first two digits
@@ -40,8 +48,10 @@ function hasSameGstState(
 }
 
 type SalesItemPayload = {
-    productId: string;
-    batchId: string;
+    productId?: string;
+    batchId?: string;
+    salesOrderItemId?: string;
+    assetName?: string;
 
     quantity: number;
     unit: ProductUnit;
@@ -129,8 +139,17 @@ type CreateSalesPayload = {
 
     transport?: SaleTransportPayload;
     bankAccountId?: string;
+    salesOrderId?: string;
     roundOffAmount?:number;
+    isTdsApplicable?: boolean | null;
+    tdsPercent?: number | null;
+    tdsAmount?: number | null;
+    tdsCategoryId?: string | null;
+    isTcsApplicable?: boolean | null;
+    tcsPercent?: number | null;
     tcsAmount?: number;
+    tcsCategoryId?: string | null;
+    applyAdvance?: boolean | string | number | null;
     voucherDate?: string;
     approvedAt?: string;
 
@@ -421,12 +440,174 @@ export class SalesService {
      * 2. Generate invoice number
      * 3. Create sales record
      */
+    static async createAssetSale(
+        actor: any,
+        payload: CreateSalesPayload
+    ) {
+        if (!payload.salesOrderId) {
+            throw new ApiError("Asset sale needs a sales order", 400);
+        }
+        if (!payload.agencyId || !payload.branchId) {
+            throw new ApiError("Agency and branch are required", 400);
+        }
+        const order = await prisma.salesOrder.findUnique({
+            where: { id: payload.salesOrderId },
+            include: { items: true }
+        });
+        if (!order || order.orderType !== "ASSET") {
+            throw new ApiError("Selected sales order is not an asset order", 400);
+        }
+        if (order.status === "REJECTED") {
+            throw new ApiError("Rejected sales order cannot be sold", 400);
+        }
+        if (order.agencyId !== payload.agencyId || order.branchId !== payload.branchId) {
+            throw new ApiError("Sale agency and branch must match the sales order", 400);
+        }
+
+        const [agency, branch] = await Promise.all([
+            prisma.agency.findUnique({ where: { id: payload.agencyId } }),
+            prisma.branch.findUnique({ where: { id: payload.branchId } })
+        ]);
+        if (!agency) throw new ApiError("Invalid Agency Id", 400);
+        if (agency.type !== "CLIENT" && agency.type !== "BOTH") {
+            throw new ApiError("Agency must be of type CLIENT or BOTH", 400);
+        }
+        if (!branch || !branch.isActive) throw new ApiError("Branch is not active", 400);
+
+        const money = (value: number) => Math.round(Number(value || 0) * 100) / 100;
+        const sameState = hasSameGstState(branch, agency);
+        let subtotalAmount = 0;
+        let totalCGSTAmount = 0;
+        let totalSGSTAmount = 0;
+        let totalIGSTAmount = 0;
+        let totalGSTAmount = 0;
+        const used = new Set<string>();
+        const processedItems = [];
+        const requested = payload.items?.length
+            ? payload.items
+            : order.items.map(row => ({ salesOrderItemId: row.id }));
+
+        for (const [index, item] of requested.entries()) {
+            const namedAsset = "assetName" in item ? item.assetName : undefined;
+            const source = order.items.find(row =>
+                (item.salesOrderItemId && row.id === item.salesOrderItemId) ||
+                (namedAsset && row.assetName?.toLowerCase() === namedAsset.trim().toLowerCase())
+            );
+            if (!source?.assetName || !source.ledgerId) {
+                throw new ApiError(`Asset on line ${index + 1} is not on this sales order`, 400);
+            }
+            if (used.has(source.id)) {
+                throw new ApiError(`Asset ${source.assetName} is repeated`, 400);
+            }
+            used.add(source.id);
+
+            const quantity = Number(source.quantity);
+            const sellingPrice = Number(source.sellingPrice);
+            const gstPercent = Number(source.gstPercent || 0);
+            if (quantity <= 0) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
+            if (sellingPrice < 0) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
+            if (!Number.isFinite(gstPercent) || gstPercent < 0) {
+                throw new ApiError(`Invalid GST percent for ${source.assetName}`, 400);
+            }
+
+            const taxableAmount = money(quantity * sellingPrice);
+            const cgstPercent = sameState ? gstPercent / 2 : 0;
+            const sgstPercent = sameState ? gstPercent / 2 : 0;
+            const igstPercent = sameState ? 0 : gstPercent;
+            const cgstAmount = sameState ? money((taxableAmount * cgstPercent) / 100) : 0;
+            const sgstAmount = sameState ? money((taxableAmount * sgstPercent) / 100) : 0;
+            const igstAmount = sameState ? 0 : money((taxableAmount * igstPercent) / 100);
+            const gstAmount = money(cgstAmount + sgstAmount + igstAmount);
+
+            subtotalAmount = money(subtotalAmount + taxableAmount);
+            totalCGSTAmount = money(totalCGSTAmount + cgstAmount);
+            totalSGSTAmount = money(totalSGSTAmount + sgstAmount);
+            totalIGSTAmount = money(totalIGSTAmount + igstAmount);
+            totalGSTAmount = money(totalGSTAmount + gstAmount);
+
+            processedItems.push({
+                assetName: source.assetName,
+                ledgerId: source.ledgerId,
+                quantity,
+                unit: source.unit === ProductUnit.KG || source.unit === ProductUnit.LTR || source.unit === ProductUnit.NOS
+                    ? source.unit
+                    : ProductUnit.NOS,
+                sellingPrice: money(sellingPrice),
+                taxableAmount,
+                gstPercent,
+                cgstPercent,
+                sgstPercent,
+                igstPercent,
+                cgstAmount,
+                sgstAmount,
+                igstAmount,
+                gstAmount,
+                totalAmount: money(taxableAmount + gstAmount)
+            });
+        }
+
+        const roundOffAmount = payload.roundOffAmount ?? 0;
+        const tcsAmount = payload.tcsAmount ?? 0;
+        const grandTotal = money(subtotalAmount + totalGSTAmount + roundOffAmount + tcsAmount);
+        const invoiceNo = payload.invoiceNo?.trim()
+            || await this.generateInvoiceNo(processedItems[0].assetName, "ASSET");
+
+        return prisma.sale.create({
+            data: {
+                salesOrderId: order.id,
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
+                agencyId: payload.agencyId,
+                branchId: payload.branchId,
+                invoiceNo,
+                invoiceDate: payload.invoiceDate ? new Date(payload.invoiceDate) : new Date(),
+                voucherType: "SALE",
+                otherReference: payload.otherReference?.trim(),
+                roundOffAmount,
+                isTdsApplicable: payload.isTdsApplicable ?? null,
+                tdsPercent: payload.isTdsApplicable ? (payload.tdsPercent ?? null) : null,
+                tdsAmount: payload.isTdsApplicable ? (payload.tdsAmount ?? null) : null,
+                tdsCategoryId: payload.isTdsApplicable ? (payload.tdsCategoryId ?? null) : null,
+                isTcsApplicable: payload.isTcsApplicable ?? (tcsAmount ? true : null),
+                tcsPercent: payload.isTcsApplicable || tcsAmount ? (payload.tcsPercent ?? null) : null,
+                tcsAmount,
+                tcsCategoryId: (payload.isTcsApplicable || tcsAmount)
+                    ? (payload.tcsCategoryId ?? null)
+                    : null,
+                remarks: payload.remarks?.trim(),
+                createdById: actor.id,
+                subTotalAmount: subtotalAmount,
+                totalGSTAmount,
+                totalCGSTAmount,
+                totalSGSTAmount,
+                totalIGSTAmount,
+                grandTotal,
+                bankAccountId: payload.bankAccountId,
+                items: { create: processedItems }
+            },
+            include: {
+                agency: true,
+                branch: true,
+                items: { include: { ledger: true } },
+                salesOrder: { include: { items: true } }
+            }
+        });
+    }
+
     static async createSale(
         actor: any,
         payload: CreateSalesPayload
     ) {
         if(!actor?.id){
             throw new ApiError("Unauthorized", 401);
+        }
+        if (payload.salesOrderId) {
+            const linkedOrder = await prisma.salesOrder.findUnique({
+                where: { id: payload.salesOrderId },
+                select: { orderType: true }
+            });
+            if (linkedOrder?.orderType === "ASSET") {
+                return this.createAssetSale(actor, payload);
+            }
         }
 
         if(
@@ -902,6 +1083,10 @@ export class SalesService {
 
                 branchId: payload.branchId,
 
+                salesOrderId: payload.salesOrderId || null,
+
+                applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
+
                 invoiceNo,
 
                 invoiceDate:
@@ -943,8 +1128,20 @@ export class SalesService {
                 roundOffAmount:
                     payload.roundOffAmount ?? 0,
 
+                isTdsApplicable: payload.isTdsApplicable ?? null,
+                tdsPercent: payload.isTdsApplicable ? (payload.tdsPercent ?? null) : null,
+                tdsAmount: payload.isTdsApplicable ? (payload.tdsAmount ?? null) : null,
+                tdsCategoryId: payload.isTdsApplicable ? (payload.tdsCategoryId ?? null) : null,
+                isTcsApplicable: payload.isTcsApplicable ?? (payload.tcsAmount ? true : null),
+                tcsPercent: payload.isTcsApplicable || payload.tcsAmount
+                    ? (payload.tcsPercent ?? null)
+                    : null,
                 tcsAmount:
                     payload.tcsAmount ?? 0,
+                tcsCategoryId:
+                    (payload.isTcsApplicable || payload.tcsAmount)
+                        ? (payload.tcsCategoryId ?? null)
+                        : null,
 
                 remarks:
                     payload.remarks?.trim(),
@@ -1083,32 +1280,18 @@ export class SalesService {
         const existingRemarks =
             sale.remarks?.trim();
 
-        if (existingRemarks) {
-            return sale;
-        }
+        let finalSale = sale;
 
-        const narration =
-            buildSaleNarration(
-                sale
-            );
-
-        const updatedSale =
-            await prisma.sale.update({
-
-                where: {
-                    id: sale.id
-                },
-
-                data: {
-                    remarks: narration
-                },
-
+        if (!existingRemarks) {
+            const narration = buildSaleNarration(sale);
+            finalSale = await prisma.sale.update({
+                where: { id: sale.id },
+                data: { remarks: narration },
                 include: {
                     agency: true,
                     branch: true,
                     transport: true,
                     transactions: true,
-
                     items: {
                         include: {
                             product: true,
@@ -1117,8 +1300,34 @@ export class SalesService {
                     }
                 }
             });
+        }
 
-        return updatedSale;
+        if (payload.isTdsApplicable && payload.tdsCategoryId && Number(payload.tdsAmount) > 0) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TDS",
+                categoryId: payload.tdsCategoryId,
+                amount: Number(payload.tdsAmount),
+                branchId: finalSale.branchId,
+                agencyId: finalSale.agencyId,
+                referenceLabel: finalSale.invoiceNo
+            });
+        }
+        if (
+            (payload.isTcsApplicable || Number(payload.tcsAmount) > 0) &&
+            payload.tcsCategoryId &&
+            Number(payload.tcsAmount) > 0
+        ) {
+            await JournalService.createTaxCompanionJournal(actor, {
+                kind: "TCS",
+                categoryId: payload.tcsCategoryId,
+                amount: Number(payload.tcsAmount),
+                branchId: finalSale.branchId,
+                agencyId: finalSale.agencyId,
+                referenceLabel: finalSale.invoiceNo
+            });
+        }
+
+        return finalSale;
     }
 
     /**
@@ -1251,7 +1460,172 @@ export class SalesService {
             throw new ApiError("Sale not found", 404);
         }
 
-        return sale;
+        const {
+            attachmentStoredName: _stored,
+            ...safeSale
+        } = sale;
+
+        return {
+            ...safeSale,
+            ...attachmentPublicMeta(sale),
+            advanceAdjustment: await TransactionService.describeInvoiceAdvance({
+                status: sale.status,
+                applyAdvance: sale.applyAdvance === true,
+                invoiceTotal: Number(sale.grandTotal),
+                agencyId: sale.agencyId,
+                branchId: sale.branchId,
+                direction: TransactionDirection.INWARD,
+                salesOrderId: sale.salesOrderId,
+                saleId: sale.id
+            })
+        };
+    }
+
+    static async uploadSaleAttachment(
+        actor: any,
+        saleId: string,
+        file?: Express.Multer.File
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "SALE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        const saved = saveInvoiceAttachment(
+            "sale",
+            sale.id,
+            file as Express.Multer.File,
+            sale.attachmentStoredName
+        );
+
+        const updated = await prisma.sale.update({
+            where: { id: sale.id },
+            data: {
+                attachmentOriginalName: saved.originalName,
+                attachmentStoredName: saved.storedName,
+                attachmentMimeType: saved.mimeType,
+                attachmentSizeBytes: saved.sizeBytes,
+                attachmentUploadedAt: new Date()
+            }
+        });
+
+        return attachmentPublicMeta(updated);
+    }
+
+    static async getSaleAttachmentFile(
+        actor: any,
+        saleId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canView = await RBACService.hasPermission(
+            actor.id,
+            "SALE:VIEW"
+        );
+
+        if (!canView) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentOriginalName: true,
+                attachmentStoredName: true,
+                attachmentMimeType: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        if (!sale.attachmentStoredName) {
+            throw new ApiError("No attachment found for this sale", 404);
+        }
+
+        const absolutePath = resolveInvoiceAttachmentPath(
+            "sale",
+            sale.attachmentStoredName
+        );
+
+        return {
+            absolutePath,
+            originalName: sale.attachmentOriginalName || "sale-attachment",
+            mimeType: sale.attachmentMimeType || "application/octet-stream"
+        };
+    }
+
+    static async deleteSaleAttachment(
+        actor: any,
+        saleId: string
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const canWrite = await RBACService.hasPermission(
+            actor.id,
+            "SALE:WRITE"
+        );
+
+        if (!canWrite) {
+            throw new ApiError("Forbidden", 403);
+        }
+
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            select: {
+                id: true,
+                attachmentStoredName: true
+            }
+        });
+
+        if (!sale) {
+            throw new ApiError("Sale not found", 404);
+        }
+
+        if (!sale.attachmentStoredName) {
+            throw new ApiError("No attachment found for this sale", 404);
+        }
+
+        deleteInvoiceAttachment("sale", sale.attachmentStoredName);
+
+        await prisma.sale.update({
+            where: { id: sale.id },
+            data: {
+                attachmentOriginalName: null,
+                attachmentStoredName: null,
+                attachmentMimeType: null,
+                attachmentSizeBytes: null,
+                attachmentUploadedAt: null
+            }
+        });
+
+        return { hasAttachment: false };
     }
 
     /**
@@ -1411,7 +1785,7 @@ export class SalesService {
          * Inventory Deduction
          */
 
-        return prisma.$transaction(async (tx) => {
+        const approvedSale = await prisma.$transaction(async (tx) => {
 
             /**
              * STEP 1:
@@ -1459,7 +1833,11 @@ export class SalesService {
             const productLedgerCache = new Map<string, { id: string }>();
             const setting = await tx.setting.findFirst();
             const allowNegativeStock = setting?.allowNegativeInventory ?? false;
-            const batchIds = [...new Set(lockedSale.items.map(item => item.batchId))];
+            const batchIds = [...new Set(
+                lockedSale.items
+                    .map(item => item.batchId)
+                    .filter((batchId): batchId is string => Boolean(batchId))
+            )];
             const batches = await tx.inventoryBatch.findMany({
                 where: {
                     id: {
@@ -1476,6 +1854,7 @@ export class SalesService {
              * Deduct inventory & Update Product Ledger
              */
             for (const item of lockedSale.items) {
+                if (!item.productId || !item.batchId) continue;
 
                 // Deduct stock from inventory
                 await InventoryService.removeStock(tx, {
@@ -1623,6 +2002,19 @@ export class SalesService {
                 }
             });
 
+            /**
+             * Apply approved Advance Receipts against this Sales Order
+             * so invoice outstanding = grandTotal - advances.
+             */
+            await TransactionService.applyOrderAdvancesToInvoice(tx, {
+                saleId: lockedSale.id,
+                salesOrderId: lockedSale.salesOrderId,
+                agencyId: lockedSale.agencyId,
+                branchId: lockedSale.branchId,
+                invoiceTotal,
+                applyAdvance: lockedSale.applyAdvance === true
+            });
+
             await LedgerService.postSaleApproval(tx, lockedSale.id);
 
             /**
@@ -1632,7 +2024,17 @@ export class SalesService {
              */
             return lockedSale;
 
-        })
+        });
+
+        if (approvedSale?.invoiceNo && approvedSale.branchId) {
+            await JournalService.approveTaxCompanionsForDocument(
+                actor,
+                approvedSale.invoiceNo,
+                approvedSale.branchId
+            );
+        }
+
+        return approvedSale;
     }
 
     /**
@@ -1976,9 +2378,11 @@ export class SalesService {
                         }
                     },
 
-                    ...(bankAccountId !== undefined
-                        ? { bankAccountId }
-                        : {}),
+                    ...(bankAccountId === undefined
+                        ? {}
+                        : bankAccountId
+                            ? { bankAccount: { connect: { id: bankAccountId } } }
+                            : { bankAccount: { disconnect: true } }),
 
                     remarks:
                         payload.remarks !== undefined
@@ -2024,6 +2428,10 @@ export class SalesService {
                         payload.modeOfPayment !== undefined
                             ? payload.modeOfPayment.trim()
                             : undefined,
+
+                    ...(payload.applyAdvance !== undefined
+                        ? { applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance) }
+                        : {}),
 
                     referenceNo:
                         payload.referenceNo !== undefined

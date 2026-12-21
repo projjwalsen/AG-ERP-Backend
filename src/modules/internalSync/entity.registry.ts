@@ -20,6 +20,7 @@ export type SyncEntityName =
   | "purchase"
   | "purchaseItem"
   | "purchaseTransport"
+  | "salesOrder"
   | "sale"
   | "salesItem"
   | "saleTransport"
@@ -97,6 +98,7 @@ export const SYNC_ENTITY_NAMES: SyncEntityName[] = [
   "purchase",
   "purchaseItem",
   "purchaseTransport",
+  "salesOrder",
   "sale",
   "salesItem",
   "saleTransport",
@@ -250,6 +252,17 @@ export const ENTITY_REGISTRY: Record<SyncEntityName, EntitySyncConfig> = {
       asRows(
         await prisma.purchaseOrder.findMany(
           args as Prisma.PurchaseOrderFindManyArgs,
+        ),
+      ),
+  },
+
+  salesOrder: {
+    entity: "salesOrder",
+    cursorField: "updatedAt",
+    findMany: async (args) =>
+      asRows(
+        await prisma.salesOrder.findMany(
+          args as Prisma.SalesOrderFindManyArgs,
         ),
       ),
   },

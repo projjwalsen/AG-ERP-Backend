@@ -7,6 +7,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
         const {
             agencyId,
             branchId,
+            salesOrderId,
 
             invoiceNo,
             invoiceDate,
@@ -26,10 +27,19 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             referenceDate,
 
             roundOffAmount,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
 
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         } = req.body;
@@ -58,10 +68,20 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             referenceDate,
 
             roundOffAmount,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
 
             transport,
 
             bankAccountId,
+            salesOrderId,
+            applyAdvance,
 
         items
         });
@@ -189,6 +209,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         } = req.body;
@@ -222,6 +243,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             transport,
 
             bankAccountId,
+            applyAdvance,
 
             items
         });
@@ -268,3 +290,79 @@ export const previewSalesInvoice = async (req: Request, res: Response, next: Nex
         next(error);
     }
 }
+
+export const uploadSaleAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { saleId } = (req as any).params;
+        const file = (req as any).file as Express.Multer.File | undefined;
+
+        const attachment = await SalesService.uploadSaleAttachment(
+            actor,
+            saleId,
+            file
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Sale attachment uploaded successfully",
+            data: attachment
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const viewSaleAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { saleId } = (req as any).params;
+
+        const file = await SalesService.getSaleAttachmentFile(
+            actor,
+            saleId
+        );
+
+        res.setHeader("Content-Type", file.mimeType);
+        res.setHeader(
+            "Content-Disposition",
+            `inline; filename="${file.originalName.replace(/"/g, "")}"`
+        );
+
+        return res.sendFile(file.absolutePath);
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const deleteSaleAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { saleId } = (req as any).params;
+
+        const result = await SalesService.deleteSaleAttachment(
+            actor,
+            saleId
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Sale attachment deleted successfully",
+            data: result
+        });
+    } catch (error) {
+        next(error);
+    }
+};

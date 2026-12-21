@@ -9,11 +9,15 @@ export const getAvailableBatches = async (req: Request, res: Response, next: Nex
         const actor = (req as any).user;
         const { branchId, productId, isActive } = (req as any).query;
 
+        // Query params arrive as strings; match /batches/all boolean parsing
+        const parsedIsActive =
+            isActive === undefined ? undefined : isActive === "true" || isActive === true;
+
         const result = await InventoryService.getAvailableBatches(
             actor,
             branchId,
             productId,
-            isActive
+            parsedIsActive
         );
 
         return res.status(200).json({
@@ -179,10 +183,10 @@ export const getProductBatchWiseHistory = async (req: Request, res: Response, ne
                 res,
                 {
                     filename:
-                        `product_batch_history_${result.product.sku}`,
+                        `product_batch_history_${result.product.name}`,
 
                     title:
-                        `Product Batch-wise History - ${result.product.name} (${result.product.sku})`,
+                        `Product Batch-wise History - ${result.product.name}`,
 
                     sheetName:
                         "Batch History",

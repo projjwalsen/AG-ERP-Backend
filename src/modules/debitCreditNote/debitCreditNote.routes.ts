@@ -100,12 +100,14 @@ router.get(
  *   post:
  *     summary: Create Debit/Credit Note draft
  *     description: >
- *       Creates a Debit or Credit Note against an existing Sale or Purchase
- *       invoice. Creating the draft does not modify the original invoice
- *       grand total and does not post accounting effects until approval.
- *       UI creates (no importKey) compute totalAmount from
- *       taxableAmount + cgstAmount + sgstAmount + igstAmount; particulars
- *       may be description-only. Imports with importKey keep
+ *       Creates a Debit or Credit Note. Linking a Sale/Purchase invoice via
+ *       saleId/purchaseId is optional — omit for accounting-only notes so
+ *       existing unlinked notes remain valid. When an invoice id is provided,
+ *       it must be APPROVED and match agency/branch. Creating the draft does
+ *       not modify the original invoice grand total and does not post
+ *       accounting effects until approval. UI creates (no importKey) compute
+ *       totalAmount from taxableAmount + cgstAmount + sgstAmount + igstAmount;
+ *       particulars may be description-only. Imports with importKey keep
  *       totalAmount = sum(particulars.amount).
  *     tags:
  *       - Debit Credit Notes
@@ -152,12 +154,18 @@ router.get(
  *               saleId:
  *                 type: string
  *                 nullable: true
- *                 description: Required when sourceType is SALE
+ *                 description: >
+ *                   Optional when sourceType is SALE. Set to track this note
+ *                   against a specific approved sale invoice; omit for
+ *                   unlinked / accounting-only notes.
  *
  *               purchaseId:
  *                 type: string
  *                 nullable: true
- *                 description: Optional source purchase invoice. Omit for accounting-only purchase notes.
+ *                 description: >
+ *                   Optional when sourceType is PURCHASE. Set to track this
+ *                   note against a specific approved purchase invoice; omit
+ *                   for unlinked / accounting-only notes.
  *
  *               noteDate:
  *                 type: string

@@ -1,4 +1,5 @@
 import {
+    OrderLineType,
     Prisma,
     ProductUnit,
     PurchaseOrderStatus
@@ -10,16 +11,33 @@ import { RBACService } from "../rbac/rbac.service";
 import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
+import { TransactionService } from "../transaction/transac.service";
+import { resolveAssetLedger } from "../accounting/asset-order";
+
+function orderLineUnit(unit: ProductUnit | undefined, label: string) {
+    if (!unit) return ProductUnit.NOS;
+    if (unit === ProductUnit.KG || unit === ProductUnit.LTR || unit === ProductUnit.NOS) {
+        return unit;
+    }
+    throw new ApiError(`Unit for ${label} must be KG, LTR, or NOS`, 400);
+}
 
 /* ============================================================
  * TYPES
  * ============================================================ */
 
 type PurchaseOrderItemPayload = {
-    productId: string;
+    productId?: string;
     quantity: number;
-    unit: ProductUnit;
+    unit?: ProductUnit;
     purchasePrice: number;
+    assetName?: string;
+    groupId?: string;
+    subGroupId?: string | null;
+    ledgerType?: string;
+    ledgerId?: string | null;
+    ledgerName?: string | null;
+    gstPercent?: number;
 };
 
 type CreatePurchaseOrderPayload = {
@@ -27,6 +45,8 @@ type CreatePurchaseOrderPayload = {
     branchId: string;
 
     remarks?: string;
+
+    orderType?: OrderLineType | string;
 
     items: PurchaseOrderItemPayload[];
 };
@@ -91,6 +111,42 @@ type CreatePurchaseFromOrderPayload = {
  * HELPERS
  * ============================================================ */
 
+function branchStateCode(branch: { gstin?: string | null; stateCode?: string | null }) {
+    const fromGstin = branch.gstin?.trim().slice(0, 2);
+    if (fromGstin && /^\d{2}$/.test(fromGstin)) return fromGstin;
+    return branch.stateCode?.trim() || "";
+}
+
+function splitOrderGst(
+    branch: { gstin?: string | null; stateCode?: string | null },
+    agency: { stateCode?: string | null },
+    items: Array<{ totalAmount: number; gstPercent: number }>
+) {
+    const same = Boolean(
+        branchStateCode(branch) &&
+        agency.stateCode?.trim() &&
+        branchStateCode(branch) === agency.stateCode?.trim()
+    );
+    let cgstAmount = 0;
+    let sgstAmount = 0;
+    let igstAmount = 0;
+    for (const item of items) {
+        const gst = money((item.totalAmount * (item.gstPercent || 0)) / 100);
+        if (same) {
+            const half = money(gst / 2);
+            cgstAmount += half;
+            sgstAmount += money(gst - half);
+        } else {
+            igstAmount += gst;
+        }
+    }
+    return {
+        cgstAmount: money(cgstAmount),
+        sgstAmount: money(sgstAmount),
+        igstAmount: money(igstAmount)
+    };
+}
+
 const money = (value: unknown) =>
     Math.round(Number(value || 0) * 100) / 100;
 
@@ -120,7 +176,10 @@ const includePurchaseOrderDetails = {
 
     items: {
         include: {
-            product: true
+            product: true,
+            ledger: true,
+            ledgerGroup: true,
+            ledgerSubGroup: true
         }
     },
 
@@ -301,7 +360,8 @@ export class PurchaseOrderService {
                 select: {
                     id: true,
                     name: true,
-                    baseUnit: true
+                    baseUnit: true,
+                    applicableGST: true
                 }
             });
 
@@ -320,6 +380,13 @@ export class PurchaseOrderService {
 
                 const price =
                     money(item.purchasePrice);
+
+                const product = products.find(row => row.id === item.productId);
+                const gstPercent = money(
+                    item.gstPercent !== undefined && item.gstPercent !== null
+                        ? item.gstPercent
+                        : Number(product?.applicableGST || 0)
+                );
 
                 if (!item.productId) {
                     throw new ApiError(
@@ -365,6 +432,8 @@ export class PurchaseOrderService {
 
                     purchasePrice:
                         price,
+
+                    gstPercent,
 
                     totalAmount:
                         money(qty * price)
@@ -466,11 +535,21 @@ export class PurchaseOrderService {
 
                 /* ---------------- ITEMS ---------------- */
 
+                const orderType =
+                    this.resolveOrderType(payload.orderType);
+
                 const items =
-                    await this.normalizeItems(
-                        tx,
-                        payload.items
-                    );
+                    orderType === OrderLineType.ASSET
+                        ? await this.normalizeAssetItems(
+                            tx,
+                            actor,
+                            payload.branchId,
+                            payload.items
+                        )
+                        : await this.normalizeItems(
+                            tx,
+                            payload.items
+                        );
 
 
                 /* ---------------- TOTAL ---------------- */
@@ -485,6 +564,11 @@ export class PurchaseOrderService {
                         )
                     );
 
+                const gst = splitOrderGst(branch, agency, items);
+                const grandTotal = money(
+                    subtotalAmount + gst.cgstAmount + gst.sgstAmount + gst.igstAmount
+                );
+
 
                 /* ---------------- NUMBER ---------------- */
 
@@ -494,7 +578,7 @@ export class PurchaseOrderService {
 
                 /* ---------------- CREATE ---------------- */
 
-                return tx.purchaseOrder.create({
+                const created = await tx.purchaseOrder.create({
 
                     data: {
 
@@ -510,10 +594,16 @@ export class PurchaseOrderService {
                             payload.branchId,
 
                         subtotalAmount,
+                        cgstAmount: gst.cgstAmount,
+                        sgstAmount: gst.sgstAmount,
+                        igstAmount: gst.igstAmount,
+                        grandTotal,
 
                         remarks:
                             payload.remarks?.trim() ||
                             null,
+
+                        orderType,
 
                         status:
                             PurchaseOrderStatus.PENDING,
@@ -529,8 +619,78 @@ export class PurchaseOrderService {
                     include:
                         includePurchaseOrderDetails
                 });
+
+                return tx.purchaseOrder.findUnique({
+                    where: { id: created.id },
+                    include: includePurchaseOrderDetails
+                });
             }
         );
+    }
+
+    private static resolveOrderType(value?: string) {
+        const orderType = String(value || OrderLineType.INVENTORY).trim().toUpperCase();
+        if (orderType === OrderLineType.ASSET) return OrderLineType.ASSET;
+        if (orderType === OrderLineType.INVENTORY || !value) return OrderLineType.INVENTORY;
+        throw new ApiError("Order type must be INVENTORY or ASSET", 400);
+    }
+
+    private static async normalizeAssetItems(
+        tx: Prisma.TransactionClient,
+        actor: any,
+        branchId: string,
+        items?: PurchaseOrderItemPayload[]
+    ) {
+        if (!items?.length) {
+            throw new ApiError("Purchase order items are required", 400);
+        }
+
+        const names = new Set<string>();
+        const prepared = [];
+        for (const [index, item] of items.entries()) {
+            const assetName = item.assetName?.trim();
+            if (!assetName) {
+                throw new ApiError(`Asset name is required for item ${index + 1}`, 400);
+            }
+            const key = assetName.toLowerCase();
+            if (names.has(key)) {
+                throw new ApiError(`Asset ${assetName} is already on this purchase order`, 400);
+            }
+            names.add(key);
+
+            const qty = quantity(item.quantity);
+            const price = money(item.purchasePrice);
+            if (qty <= 0) {
+                throw new ApiError(`Quantity must be greater than zero for ${assetName}`, 400);
+            }
+            if (price < 0) {
+                throw new ApiError(`Purchase price cannot be negative for ${assetName}`, 400);
+            }
+            const gstPercent = money(item.gstPercent || 0);
+            if (gstPercent < 0) {
+                throw new ApiError(`GST percent cannot be negative for ${assetName}`, 400);
+            }
+
+            const resolved = await resolveAssetLedger(tx, {
+                assetName,
+                groupId: item.groupId,
+                subGroupId: item.subGroupId,
+            }, actor.id, branchId);
+
+            prepared.push({
+                assetName,
+                ledgerGroupId: resolved.groupId,
+                ledgerSubGroupId: resolved.subGroupId,
+                ledgerCategory: resolved.ledgerType,
+                ledgerId: resolved.ledger.id,
+                quantity: qty,
+                unit: orderLineUnit(item.unit, assetName),
+                purchasePrice: price,
+                gstPercent,
+                totalAmount: money(qty * price),
+            });
+        }
+        return prepared;
     }
 
 
@@ -753,7 +913,12 @@ export class PurchaseOrderService {
             po.branchId
         );
 
-        return po;
+        const advanceSummary = await TransactionService.getOrderAdvanceSummary(po, "PO");
+
+        return {
+            ...po,
+            advanceSummary
+        };
     }
 
 
@@ -972,6 +1137,12 @@ export class PurchaseOrderService {
             );
         }
 
+        const advanceSummary =
+            await TransactionService.getOrderAdvanceSummary(
+                po,
+                "PO"
+            );
+
         return {
 
             purchaseOrderId:
@@ -1014,27 +1185,42 @@ export class PurchaseOrderService {
                     po.branch.stateCode
             },
 
+            advanceSummary,
+
+            orderType: po.orderType,
+
+            subtotalAmount: Number(po.subtotalAmount),
+            cgstAmount: Number(po.cgstAmount),
+            sgstAmount: Number(po.sgstAmount),
+            igstAmount: Number(po.igstAmount),
+            grandTotal: Number(po.grandTotal),
+
             items:
                 po.items.map(item => ({
 
                     purchaseOrderItemId:
                         item.id,
 
+                    assetName:
+                        item.assetName,
+
+                    ledgerId:
+                        item.ledgerId,
+
                     productId:
                         item.productId,
 
                     productName:
-                        item.product.name,
-
-                    sku:
-                        item.product.sku,
+                        item.assetName || item.product?.name,
 
                     hsnNo:
-                        item.product.hsnNo,
+                        item.product?.hsnNo || null,
 
                     gstPercent:
                         Number(
-                            item.product.applicableGST || 0
+                            item.gstPercent ||
+                            item.product?.applicableGST ||
+                            0
                         ),
 
                     orderedQuantity:
@@ -1729,7 +1915,6 @@ export class PurchaseOrderService {
 
                         id: item.id,
                         productId: item.productId,
-                        sku: item.product.sku,
 
                         // ITEM
                         name:

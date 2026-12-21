@@ -23,6 +23,7 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
 
             amount,
 
+            paymentMode,
             paymentThrough,
             transactionRefNo,
             referenceNo,
@@ -47,6 +48,7 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
 
             amount,
 
+            paymentMode,
             paymentThrough,
             transactionRefNo,
             referenceNo,
@@ -57,6 +59,58 @@ export const createTransaction = async (req: Request, res: Response, next: NextF
         return res.status(201).json({
             success: true,
             message: "Transaction created successfully",
+            data: transaction
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export const createAdvanceTransaction = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const actor = (req as any).user;
+        const {
+            branchId,
+            bankAccountId,
+            direction,
+            settlementType,
+            agencyId,
+            thirdPartyAgencyId,
+            purchaseOrderId,
+            salesOrderId,
+            amount,
+            paymentMode,
+            paymentThrough,
+            transactionRefNo,
+            referenceNo,
+            remarks,
+            transactionDate
+        } = req.body;
+
+        const transaction = await TransactionService.createAdvanceTransaction(actor, {
+            branchId,
+            bankAccountId,
+            direction,
+            settlementType,
+            agencyId,
+            thirdPartyAgencyId,
+            purchaseOrderId,
+            salesOrderId,
+            amount,
+            paymentMode,
+            paymentThrough,
+            transactionRefNo,
+            referenceNo,
+            remarks,
+            transactionDate
+        });
+
+        return res.status(201).json({
+            success: true,
+            message:
+                direction === "INWARD"
+                    ? "Advance Receipt created successfully"
+                    : "Advance Payment created successfully",
             data: transaction
         });
     } catch (error) {
@@ -158,6 +212,40 @@ export const getAgencyOutstanding = async (req: Request, res: Response, next: Ne
             success: true,
             message: "Agency outstanding retrieved successfully",
             data: outstanding
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+
+export const previewApplicableAdvances = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const actor = (req as any).user;
+        const {
+            agencyId,
+            branchId,
+            direction,
+            purchaseOrderId,
+            salesOrderId,
+            invoiceTotal,
+            applyAdvance
+        } = (req as any).query;
+
+        const preview = await TransactionService.previewApplicableAdvances(actor, {
+            agencyId,
+            branchId,
+            direction,
+            purchaseOrderId: purchaseOrderId || null,
+            salesOrderId: salesOrderId || null,
+            invoiceTotal: Number(invoiceTotal) || 0,
+            applyAdvance: applyAdvance === true || applyAdvance === "true"
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Applicable advances retrieved successfully",
+            data: preview
         });
     } catch (error) {
         next(error);

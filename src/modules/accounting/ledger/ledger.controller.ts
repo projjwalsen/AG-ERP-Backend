@@ -167,7 +167,7 @@ export const getLedgers = async (req: Request, res: Response, next: NextFunction
             }
 
             if (query.view === "AGENCY") {
-                title = `Agency Ledger - All`;
+                title = `Agency Ledger - ${query.branchId || "Maharashtra"}`;
                 columns = agencyLedgerColumns;
             }
 
@@ -342,16 +342,23 @@ export const getLedgerByBranchId = async (
             req.query.category as
                 | "ACCOUNTING_LEDGER"
                 | "CASH"
+                | "BANK"
                 | "DEBTORS"
                 | "CREDITORS"
                 | "GST"
                 | undefined;
         const isExport = (req as any).query.export === "true" || false;
+        const requestedBook = String(
+            req.query.type || req.query.book || ""
+        ).toUpperCase();
         const query = {
             startDate:
                 req.query.startDate as string,
             endDate:
                 req.query.endDate as string,
+            book: requestedBook === "CASH" || requestedBook === "BANK"
+                ? requestedBook as "CASH" | "BANK"
+                : undefined,
         }
 
         if (
@@ -409,7 +416,7 @@ export const getLedgerByBranchId = async (
 
         if (isExport) {
 
-            switch (category) {
+            switch (query.book || category) {
 
                 case "ACCOUNTING_LEDGER":
 
@@ -452,6 +459,7 @@ export const getLedgerByBranchId = async (
                     );
 
                 case "CASH":
+                case "BANK":
 
                     return ExcelService.exportAccountingLedger(
                         res,
@@ -460,10 +468,12 @@ export const getLedgerByBranchId = async (
                                 `branch-ledger-${result.branch.code}`,
 
                             sheetName:
-                                "Cash Ledger",
+                                (query.book || category) === "BANK"
+                                    ? "Bank Ledger"
+                                    : "Cash Ledger",
 
                             title:
-                                `${result.branch.name} BRANCH CASH LEDGER`,
+                                `${result.branch.name} BRANCH ${(query.book || category) === "BANK" ? "BANK" : "CASH"} LEDGER`,
 
                             companyName:
                                 result.branch.name,
@@ -475,7 +485,7 @@ export const getLedgerByBranchId = async (
                                 req.query.endDate as string,
 
                             openingBalance:
-                                0,
+                                result.summary.openingBalance,
 
                             totalIncome:
                                 result.summary.totalIncome,
@@ -492,6 +502,10 @@ export const getLedgerByBranchId = async (
                     );
 
                 case "DEBTORS": {
+
+                    if (!("data" in result)) {
+                        break;
+                    }
 
                     const rows =
                         buildSundryLedgerRows(
@@ -529,6 +543,10 @@ export const getLedgerByBranchId = async (
                 }
 
                 case "CREDITORS": {
+
+                    if (!("data" in result)) {
+                        break;
+                    }
 
                     const rows =
                         buildSundryLedgerRows(

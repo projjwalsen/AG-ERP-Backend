@@ -37,8 +37,7 @@ async function main() {
             throw new Error(`❌ Product not found with ID: ${PRODUCT_ID}`);
         }
 
-        console.log(`✅ Found product: ${product.name} (${product.sku})`);
-        console.log(`   SKU: ${product.sku}\n`);
+        console.log(`✅ Found product: ${product.name}\n`);
 
         // Step 2: Create ProductLedger if doesn't exist
         let ledger = await prisma.productLedger.findUnique({
@@ -56,7 +55,7 @@ async function main() {
             });
             console.log(`✅ Created new ProductLedger: ${ledger.id}\n`);
         } else {
-            console.log(`✅ Using existing ProductLedger: ${ledger.id}\n`);
+            console.log(`✅ Using Scrap ProductLedger: ${ledger.id}\n`);
         }
 
         // Step 3: Delete existing entries (for clean backfill)

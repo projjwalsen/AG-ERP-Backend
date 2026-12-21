@@ -29,6 +29,16 @@ import {
     normalizeImportedTransactionPath,
     normalizeImportedTransactionType
 } from "../../import/transaction-import.utils";
+import {
+    normalizeTallyBankAccountName,
+    TALLY_BANK_ACCOUNT_ALLOWLIST,
+    TALLY_BANK_ACCOUNT_BRANCH_ID
+} from "../../reports/tally-bank-accounts.allowlist";
+import {
+    isOperationalBankLedgerCode,
+    keepBankAccountTrialBalanceRow,
+    ledgerNameMatchesBankAccount
+} from "../../reports/trial-balance.utils";
 
 type DbClient = any;
 type TaxKind = "CGST" | "SGST" | "IGST";
@@ -747,9 +757,33 @@ export class LedgerService {
         if (query?.view === "AGENCY") {
             // Same pattern as BRANCH: one agency page + one ledger batch,
             // then sum openingBalance / currentBalance in memory.
+            // Prefer selected/access branch; fall back to Maharashtra.
+            let agencyBranchId = branchId;
+            if (!agencyBranchId) {
+                const maharashtraBranch = await prisma.branch.findFirst({
+                    where: {
+                        isActive: true,
+                        OR: [
+                            { name: { contains: "Maharashtra", mode: "insensitive" } },
+                            { code: { contains: "MAHARASHTRA", mode: "insensitive" } },
+                            { code: { equals: "AG_ASHTAVINAYAKA_PETROCHEM-MH", mode: "insensitive" } },
+                            { state: { equals: "Maharashtra", mode: "insensitive" } }
+                        ]
+                    },
+                    select: { id: true },
+                    orderBy: { createdAt: "asc" }
+                });
+
+                if (!maharashtraBranch) {
+                    throw new ApiError("Maharashtra branch not found", 404);
+                }
+
+                agencyBranchId = maharashtraBranch.id;
+            }
+
             const agencyWhere: Prisma.AgencyWhereInput = {
                 isActive: true,
-                ledger: { some: {} },
+                ledger: { some: { branchId: agencyBranchId } },
                 ...(query?.search && {
                     OR: [
                         { name: { contains: query.search, mode: "insensitive" } },
@@ -766,8 +800,7 @@ export class LedgerService {
                         name: true,
                         gstin: true,
                         createdAt: true,
-                        updatedAt: true,
-                        _count: { select: { ledger: true } }
+                        updatedAt: true
                     },
                     orderBy: { name: "asc" },
                     ...(query?.export ? {} : { skip, take: limit })
@@ -777,7 +810,10 @@ export class LedgerService {
 
             const agencyLedgers = agencies.length
                 ? await prisma.ledger.findMany({
-                    where: { agencyId: { in: agencies.map(agency => agency.id) } },
+                    where: {
+                        agencyId: { in: agencies.map(agency => agency.id) },
+                        branchId: agencyBranchId
+                    },
                     select: {
                         agencyId: true,
                         category: true,
@@ -816,7 +852,8 @@ export class LedgerService {
                     id: agency.id,
                     name: agency.name,
                     gstin: agency.gstin,
-                    ledgerCount: agency._count.ledger,
+                    branchId: agencyBranchId,
+                    ledgerCount: ledgers.length,
                     openingBalance: money(openingBalance),
                     totalReceivable: money(amountReceivable),
                     totalPayable: money(amountPayable),
@@ -1332,18 +1369,684 @@ export class LedgerService {
         };
     }
 
+    /**
+     * Branch cash book or bank book, using the same Trial Balance heads:
+     * Cash, Bank Accounts, and Bank OD & CC.
+     * Cash payments imported with only an expense line still belong in Cash.
+     * Payments that credit a Bank OD ledger belong under Bank OD & CC.
+     */
+    private static async getBranchFundBook(
+        branch: { id: string; code: string; name: string },
+        category: "CASH" | "BANK",
+        startDate?: Date,
+        endDate?: Date
+    ) {
+        const label = category === "CASH" ? "Cash" : "Bank";
+        const ledgerGroups = await prisma.ledgerGroup.findMany({
+            select: { id: true, code: true, name: true, parentId: true }
+        });
+        const groupById = new Map(ledgerGroups.map(group => [group.id, group]));
+        const ancestorKeys = (groupId?: string | null) => {
+            const keys: string[] = [];
+            const seen = new Set<string>();
+            let current = groupId ? groupById.get(groupId) : undefined;
+
+            while (current && !seen.has(current.id)) {
+                seen.add(current.id);
+                keys.push(headingKey(current.name));
+                if (current.code) keys.push(headingKey(current.code));
+                current = current.parentId
+                    ? groupById.get(current.parentId)
+                    : undefined;
+            }
+
+            return keys;
+        };
+        const sectionFor = (groupId?: string | null) => {
+            const keys = ancestorKeys(groupId);
+            if (keys.some(key => key.includes("bankod") || key.includes("bankocc"))) {
+                return "BANK_OD_CC" as const;
+            }
+            if (keys.includes("bankaccounts") || keys.includes("bankaccount")) {
+                return "BANK_ACCOUNTS" as const;
+            }
+            if (keys.includes("cashinhand") || keys[0] === "cash") {
+                return "CASH" as const;
+            }
+            return null;
+        };
+
+        const restrictBankNames = branch.id === TALLY_BANK_ACCOUNT_BRANCH_ID;
+        const operationalBankAccountNumbers = restrictBankNames
+            ? (await prisma.bankAccount.findMany({
+                where: { branchId: branch.id, isActive: true },
+                select: { accountNumber: true }
+            })).map(account => account.accountNumber)
+            : [];
+        const fundGroupIds = ledgerGroups
+            .filter(group => sectionFor(group.id))
+            .map(group => group.id);
+        const classifiedLedgers = fundGroupIds.length
+            ? await prisma.ledger.findMany({
+                where: { branchId: branch.id, groupId: { in: fundGroupIds } },
+                select: {
+                    id: true,
+                    name: true,
+                    code: true,
+                    category: true,
+                    nature: true,
+                    groupId: true,
+                    openingBalance: true,
+                    openingDebit: true,
+                    openingCredit: true
+                }
+            })
+            : [];
+        const displayLedgers: any[] = classifiedLedgers.filter(ledger => {
+            const section = sectionFor(ledger.groupId);
+            if (
+                section === "BANK_ACCOUNTS" &&
+                restrictBankNames &&
+                !TALLY_BANK_ACCOUNT_ALLOWLIST.has(
+                    normalizeTallyBankAccountName(ledger.name)
+                ) &&
+                !keepBankAccountTrialBalanceRow(
+                    { account: ledger.name, ledgerCode: ledger.code },
+                    operationalBankAccountNumbers
+                )
+            ) {
+                return false;
+            }
+            return true;
+        });
+        const sectionByLedgerId = new Map(
+            displayLedgers.map(ledger => [ledger.id, sectionFor(ledger.groupId)!])
+        );
+        const classifiedIds = classifiedLedgers.map(ledger => ledger.id);
+        const fundIds = new Set(displayLedgers.map(ledger => ledger.id));
+
+        const outstandingLedgers = await prisma.ledger.findMany({
+            where: {
+                branchId: branch.id,
+                category: { in: [LedgerType.CUSTOMER, LedgerType.VENDOR] }
+            },
+            select: { category: true, currentBalance: true }
+        });
+        let amountReceivable = 0;
+        let amountPayable = 0;
+        for (const ledger of outstandingLedgers) {
+            const balance = Math.abs(money(ledger.currentBalance));
+            if (ledger.category === LedgerType.CUSTOMER) amountReceivable += balance;
+            else amountPayable += balance;
+        }
+
+        const signedOpening = (ledger: any) => {
+            const openingDebit = money(ledger.openingDebit);
+            const openingCredit = money(ledger.openingCredit);
+            const legacyOpening = money(ledger.openingBalance);
+
+            if (openingDebit || openingCredit) {
+                return money(openingDebit - openingCredit);
+            }
+
+            return ledger.nature === LedgerNature.CREDIT
+                ? -legacyOpening
+                : legacyOpening;
+        };
+
+        const openingByLedger = new Map<string, number>(
+            displayLedgers.map(ledger => [ledger.id, signedOpening(ledger)])
+        );
+        const addOpening = (ledgerId: string, amount: number) => {
+            openingByLedger.set(
+                ledgerId,
+                money((openingByLedger.get(ledgerId) || 0) + amount)
+            );
+        };
+
+        const bookLedgerIds = displayLedgers
+            .filter(ledger => {
+                const section = sectionByLedgerId.get(ledger.id);
+                return category === "CASH"
+                    ? section === "CASH"
+                    : section === "BANK_ACCOUNTS" || section === "BANK_OD_CC";
+            })
+            .map(ledger => ledger.id);
+
+        if (startDate && bookLedgerIds.length > 0) {
+            const [priorLines, priorJournals] = await Promise.all([
+                prisma.ledgerEntry.groupBy({
+                    by: ["ledgerId", "entryType"],
+                    where: {
+                        ledgerId: { in: bookLedgerIds },
+                        voucher: { voucherDate: { lt: startDate } }
+                    },
+                    _sum: { amount: true }
+                }),
+                prisma.journal.findMany({
+                    where: {
+                        status: JournalStatus.APPROVED,
+                        voucherId: null,
+                        branchId: branch.id,
+                        journalHead: { ledgerId: { in: bookLedgerIds } },
+                        journalDate: { lt: startDate }
+                    },
+                    select: {
+                        amount: true,
+                        direction: true,
+                        journalHead: { select: { ledgerId: true, type: true } }
+                    }
+                })
+            ]);
+
+            for (const line of priorLines) {
+                const amount = money(line._sum.amount);
+                addOpening(
+                    line.ledgerId,
+                    line.entryType === EntryType.DEBIT ? amount : -amount
+                );
+            }
+
+            for (const journal of priorJournals) {
+                const amount = money(journal.amount);
+                addOpening(
+                    journal.journalHead.ledgerId,
+                    getJournalDirection(journal) === JournalDirection.INWARD
+                        ? amount
+                        : -amount
+                );
+            }
+        }
+
+        const voucherDateFilter = startDate || endDate
+            ? {
+                ...(startDate && { gte: startDate }),
+                ...(endDate && { lte: endDate })
+            }
+            : undefined;
+
+        const untiedTypes = category === "CASH"
+            ? [VoucherType.CASH_PAYMENT, VoucherType.CASH_RECEIPT]
+            : [VoucherType.BANK_PAYMENT, VoucherType.BANK_RECEIPT];
+        const [vouchers, legacyJournals] = await Promise.all([
+            prisma.voucher.findMany({
+                where: {
+                    AND: [
+                        {
+                            OR: [
+                                ...(bookLedgerIds.length
+                                    ? [{
+                                        entries: {
+                                            some: { ledgerId: { in: bookLedgerIds } }
+                                        }
+                                    }]
+                                    : []),
+                                {
+                                    branchId: branch.id,
+                                    voucherType: { in: untiedTypes },
+                                    ...(classifiedIds.length
+                                        ? {
+                                            entries: {
+                                                none: { ledgerId: { in: classifiedIds } }
+                                            }
+                                        }
+                                        : {})
+                                }
+                            ]
+                        },
+                        ...(voucherDateFilter
+                            ? [{ voucherDate: voucherDateFilter }]
+                            : [])
+                    ]
+                },
+                include: {
+                    entries: {
+                        select: {
+                            ledgerId: true,
+                            entryType: true,
+                            amount: true,
+                            ledger: {
+                                select: { name: true }
+                            }
+                        }
+                    },
+                    transaction: {
+                        select: {
+                            transactionNo: true,
+                            paymentMode: true,
+                            paymentThrough: true,
+                            agency: { select: { name: true } },
+                            thirdPartyAgency: { select: { name: true } }
+                        }
+                    }
+                },
+                orderBy: [
+                    { voucherDate: "asc" },
+                    { createdAt: "asc" }
+                ]
+            }),
+            prisma.journal.findMany({
+                where: {
+                    status: JournalStatus.APPROVED,
+                    voucherId: null,
+                    branchId: branch.id,
+                    ...(bookLedgerIds.length
+                        ? { journalHead: { ledgerId: { in: bookLedgerIds } } }
+                        : { id: { in: [] } }),
+                    ...(voucherDateFilter
+                        ? { journalDate: voucherDateFilter }
+                        : {})
+                },
+                include: {
+                    agency: { select: { name: true } },
+                    journalHead: { select: { ledgerId: true, name: true, type: true } }
+                },
+                orderBy: { journalDate: "asc" }
+            })
+        ]);
+
+        const cashLedgers = displayLedgers.filter(
+            ledger => sectionByLedgerId.get(ledger.id) === "CASH"
+        );
+        let primaryCash = cashLedgers.find(
+            ledger => headingKey(ledger.name) === "cash" &&
+                ledger.category === LedgerType.JOURNAL
+        ) || cashLedgers.find(ledger => headingKey(ledger.name) === "cash")
+            || cashLedgers[0];
+
+        if (!primaryCash) {
+            primaryCash = {
+                id: "__cash__",
+                name: "Cash",
+                code: "CASH",
+                category: LedgerType.CASH,
+                nature: LedgerNature.DEBIT,
+                openingBalance: 0,
+                openingDebit: 0,
+                openingCredit: 0,
+                groupId: null
+            };
+            displayLedgers.push(primaryCash);
+            sectionByLedgerId.set(primaryCash.id, "CASH");
+            openingByLedger.set(primaryCash.id, 0);
+        }
+
+        const bankPaymentsLedger = {
+            id: "__bank_payments__",
+            name: "Bank payments",
+            code: "BANK-PAYMENTS",
+            category: LedgerType.BANK,
+            nature: LedgerNature.DEBIT,
+            openingBalance: 0,
+            openingDebit: 0,
+            openingCredit: 0,
+            groupId: null
+        };
+        const classifiedIdSet = new Set(classifiedIds);
+        const buckets = new Map<string, Array<{ sortAt: number; voucherNo: string; row: any }>>();
+        const pushMovement = (ledgerId: string, movement: { sortAt: number; voucherNo: string; row: any }) => {
+            const rows = buckets.get(ledgerId) || [];
+            rows.push(movement);
+            buckets.set(ledgerId, rows);
+        };
+
+        if (startDate) {
+            const priorUntied = await prisma.voucher.groupBy({
+                by: ["voucherType"],
+                where: {
+                    branchId: branch.id,
+                    voucherDate: { lt: startDate },
+                    voucherType: {
+                        in: [
+                            VoucherType.CASH_PAYMENT,
+                            VoucherType.CASH_RECEIPT,
+                            VoucherType.BANK_PAYMENT,
+                            VoucherType.BANK_RECEIPT
+                        ]
+                    },
+                    ...(classifiedIds.length
+                        ? { NOT: { entries: { some: { ledgerId: { in: classifiedIds } } } } }
+                        : {})
+                },
+                _sum: { totalDebit: true, totalCredit: true }
+            });
+
+            for (const row of priorUntied) {
+                const total = money(row._sum.totalDebit || row._sum.totalCredit);
+                const cashSide = row.voucherType === VoucherType.CASH_PAYMENT ||
+                    row.voucherType === VoucherType.CASH_RECEIPT;
+                const targetId = cashSide ? primaryCash.id : bankPaymentsLedger.id;
+                if (!cashSide && !openingByLedger.has(targetId)) {
+                    openingByLedger.set(targetId, 0);
+                }
+                const signed = row.voucherType === VoucherType.CASH_PAYMENT ||
+                    row.voucherType === VoucherType.BANK_PAYMENT
+                    ? -total
+                    : total;
+                addOpening(targetId, signed);
+            }
+        }
+
+        const describeMovement = (
+            voucherLabel: string,
+            income: number,
+            expense: number,
+            counterNames: string[],
+            narration: string,
+            txn?: { agency?: { name: string } | null; thirdPartyAgency?: { name: string } | null }
+        ) => {
+            if (txn?.thirdPartyAgency) {
+                return `${txn.thirdPartyAgency.name} paid on behalf of ${txn.agency?.name || "party"}`;
+            }
+            const party = counterNames.join(", ") || txn?.agency?.name;
+            if (income > 0 && expense === 0) {
+                return party
+                    ? `${voucherLabel} received from ${party}`
+                    : narration || `${voucherLabel} received`;
+            }
+            if (expense > 0 && income === 0) {
+                return party
+                    ? `${voucherLabel} paid to ${party}`
+                    : narration || `${voucherLabel} paid`;
+            }
+            return narration || party || `${voucherLabel} voucher`;
+        };
+
+        for (const voucher of vouchers) {
+            const displayLines = voucher.entries.filter(entry =>
+                fundIds.has(entry.ledgerId)
+            );
+            const hiddenLines = voucher.entries.filter(entry =>
+                classifiedIdSet.has(entry.ledgerId) && !fundIds.has(entry.ledgerId)
+            );
+            const amountsByLedger = new Map<string, { income: number; expense: number }>();
+
+            for (const line of displayLines) {
+                const current = amountsByLedger.get(line.ledgerId) || { income: 0, expense: 0 };
+                const amount = money(line.amount);
+                if (line.entryType === EntryType.DEBIT) current.income = money(current.income + amount);
+                else current.expense = money(current.expense + amount);
+                amountsByLedger.set(line.ledgerId, current);
+            }
+
+            if (amountsByLedger.size === 0) {
+                if (hiddenLines.length > 0) continue;
+
+                const total = money(voucher.totalDebit || voucher.totalCredit);
+                if (
+                    voucher.voucherType === VoucherType.CASH_PAYMENT ||
+                    voucher.voucherType === VoucherType.CASH_RECEIPT
+                ) {
+                    amountsByLedger.set(primaryCash.id, {
+                        income: voucher.voucherType === VoucherType.CASH_RECEIPT ? total : 0,
+                        expense: voucher.voucherType === VoucherType.CASH_PAYMENT ? total : 0
+                    });
+                } else if (
+                    voucher.voucherType === VoucherType.BANK_PAYMENT ||
+                    voucher.voucherType === VoucherType.BANK_RECEIPT
+                ) {
+                    amountsByLedger.set(bankPaymentsLedger.id, {
+                        income: voucher.voucherType === VoucherType.BANK_RECEIPT ? total : 0,
+                        expense: voucher.voucherType === VoucherType.BANK_PAYMENT ? total : 0
+                    });
+                }
+            }
+
+            const txn = voucher.transaction.find(row => row.thirdPartyAgency)
+                || voucher.transaction[0];
+
+            for (const [ledgerId, amounts] of amountsByLedger) {
+                if (amounts.income === 0 && amounts.expense === 0) continue;
+                const section = sectionByLedgerId.get(ledgerId)
+                    || (ledgerId === bankPaymentsLedger.id ? "BANK_ACCOUNTS" : "CASH");
+                const voucherLabel = section === "CASH" ? "Cash" : "Bank";
+                const counterNames = [
+                    ...new Set(
+                        voucher.entries
+                            .filter(entry => entry.ledgerId !== ledgerId)
+                            .map(entry => entry.ledger?.name)
+                            .filter((name): name is string => Boolean(name))
+                    )
+                ];
+                const description = describeMovement(
+                    voucherLabel,
+                    amounts.income,
+                    amounts.expense,
+                    counterNames,
+                    voucher.narration || "",
+                    txn
+                );
+
+                pushMovement(ledgerId, {
+                    sortAt: voucher.voucherDate.getTime(),
+                    voucherNo: voucher.voucherNo,
+                    row: {
+                        date: formatISTDate(voucher.voucherDate),
+                        transactionDate: voucher.voucherDate,
+                        voucherNo: voucher.voucherNo,
+                        voucherType: voucher.voucherType,
+                        paymentMode: txn?.paymentMode ?? null,
+                        paymentThrough: txn?.paymentThrough
+                            ?? (section === "CASH" ? PaymentType.CASH : null),
+                        description,
+                        narration: description,
+                        income: amounts.income,
+                        expense: amounts.expense,
+                        debit: amounts.income,
+                        credit: amounts.expense
+                    }
+                });
+            }
+        }
+
+        for (const journal of legacyJournals) {
+            const inward = getJournalDirection(journal) === JournalDirection.INWARD;
+            const amount = money(journal.amount);
+
+            if (amount === 0) {
+                continue;
+            }
+
+            const party = journal.agency?.name || journal.journalHead?.name;
+            const description = inward
+                ? (party
+                    ? `${label} received from ${party}`
+                    : journal.remarks || `${label} received`)
+                : (party
+                    ? `${label} paid to ${party}`
+                    : journal.remarks || `${label} paid`);
+            const voucherType = inward
+                ? (category === "CASH"
+                    ? VoucherType.CASH_RECEIPT
+                    : VoucherType.BANK_RECEIPT)
+                : (category === "CASH"
+                    ? VoucherType.CASH_PAYMENT
+                    : VoucherType.BANK_PAYMENT);
+
+            if (!fundIds.has(journal.journalHead.ledgerId)) continue;
+
+            const section = sectionByLedgerId.get(journal.journalHead.ledgerId) || "CASH";
+            pushMovement(journal.journalHead.ledgerId, {
+                sortAt: journal.journalDate.getTime(),
+                voucherNo: journal.voucherNo || journal.serialNo || "JOURNAL",
+                row: {
+                    date: formatISTDate(journal.journalDate),
+                    transactionDate: journal.journalDate,
+                    voucherNo: journal.voucherNo || journal.serialNo || "JOURNAL",
+                    voucherType,
+                    paymentMode: journal.paymentMode,
+                    paymentThrough: journal.paymentThrough
+                        ?? (section === "CASH" ? PaymentType.CASH : null),
+                    description,
+                    narration: description,
+                    income: inward ? amount : 0,
+                    expense: inward ? 0 : amount,
+                    debit: inward ? amount : 0,
+                    credit: inward ? 0 : amount
+                }
+            });
+        }
+
+        if (
+            buckets.has(bankPaymentsLedger.id) ||
+            (openingByLedger.get(bankPaymentsLedger.id) || 0) !== 0
+        ) {
+            displayLedgers.push(bankPaymentsLedger);
+            sectionByLedgerId.set(bankPaymentsLedger.id, "BANK_ACCOUNTS");
+            if (!openingByLedger.has(bankPaymentsLedger.id)) {
+                openingByLedger.set(bankPaymentsLedger.id, 0);
+            }
+        }
+
+        const statementFor = (ledger: any) => {
+            const rows = buckets.get(ledger.id) || [];
+            rows.sort((a, b) => a.sortAt - b.sortAt || a.voucherNo.localeCompare(b.voucherNo));
+            let balance = openingByLedger.get(ledger.id) || 0;
+            const voucherRows = rows.map((movement, index) => {
+                balance = money(balance + Number(movement.row.income || 0) - Number(movement.row.expense || 0));
+                return {
+                    serialNo: index + 1,
+                    ...movement.row,
+                    ledgerId: ledger.id,
+                    ledgerName: ledger.name,
+                    balance,
+                    balanceType: balance >= 0 ? "Dr" : "Cr"
+                };
+            });
+            const opening = money(openingByLedger.get(ledger.id) || 0);
+            const totalIncome = money(voucherRows.reduce((sum, row) => sum + row.income, 0));
+            const totalExpense = money(voucherRows.reduce((sum, row) => sum + row.expense, 0));
+            const closingBalance = money(opening + totalIncome - totalExpense);
+            const entries = opening !== 0 || startDate
+                ? [{
+                    serialNo: 0,
+                    date: startDate ? formatISTDate(startDate) : "",
+                    transactionDate: startDate || null,
+                    voucherNo: "OB",
+                    voucherType: "OPENING_BALANCE",
+                    description: "Opening Balance",
+                    narration: "Opening Balance",
+                    ledgerId: ledger.id,
+                    ledgerName: ledger.name,
+                    income: 0,
+                    expense: 0,
+                    debit: 0,
+                    credit: 0,
+                    balance: opening,
+                    balanceType: opening >= 0 ? "Dr" : "Cr"
+                }, ...voucherRows]
+                : voucherRows;
+
+            return {
+                id: ledger.id,
+                name: ledger.name,
+                code: ledger.code,
+                openingBalance: opening,
+                summary: {
+                    openingBalance: opening,
+                    totalTransactions: voucherRows.length,
+                    totalIncome,
+                    totalExpense,
+                    closingBalance,
+                    closingDebit: closingBalance > 0 ? closingBalance : 0,
+                    closingCredit: closingBalance < 0 ? money(-closingBalance) : 0
+                },
+                entries
+            };
+        };
+
+        const sections = category === "CASH"
+            ? [{ key: "CASH" as const, name: "Cash-in-hand" }]
+            : [
+                { key: "BANK_ACCOUNTS" as const, name: "Bank Accounts" },
+                { key: "BANK_OD_CC" as const, name: "Bank OD A/c & CC A/c" }
+            ];
+
+        const groups = sections.map(section => {
+            const sectionLedgers = displayLedgers
+                .filter(ledger => sectionByLedgerId.get(ledger.id) === section.key)
+                .map(statementFor)
+                .filter(ledger =>
+                    ledger.summary.totalTransactions > 0 ||
+                    ledger.summary.openingBalance !== 0 ||
+                    ledger.summary.closingBalance !== 0
+                )
+                .sort((a, b) => a.name.localeCompare(b.name));
+            const openingBalance = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.openingBalance, 0));
+            const totalIncome = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalIncome, 0));
+            const totalExpense = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalExpense, 0));
+            const totalTransactions = sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.totalTransactions, 0);
+            const closingDebit = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.closingDebit, 0));
+            const closingCredit = money(sectionLedgers.reduce((sum, ledger) => sum + ledger.summary.closingCredit, 0));
+
+            return {
+                key: section.key,
+                name: section.name,
+                summary: {
+                    openingBalance,
+                    totalTransactions,
+                    totalIncome,
+                    totalExpense,
+                    closingBalance: money(openingBalance + totalIncome - totalExpense),
+                    closingDebit,
+                    closingCredit
+                },
+                ledgers: sectionLedgers
+            };
+        }).filter(group => group.ledgers.length > 0);
+
+        const entries = groups.flatMap(group =>
+            group.ledgers.flatMap(ledger =>
+                ledger.entries.map(entry => ({
+                    ...entry,
+                    groupName: group.name,
+                    groupKey: group.key
+                }))
+            )
+        );
+        const openingBalance = money(groups.reduce((sum, group) => sum + group.summary.openingBalance, 0));
+        const totalIncome = money(groups.reduce((sum, group) => sum + group.summary.totalIncome, 0));
+        const totalExpense = money(groups.reduce((sum, group) => sum + group.summary.totalExpense, 0));
+        const closingDebit = money(groups.reduce((sum, group) => sum + group.summary.closingDebit, 0));
+        const closingCredit = money(groups.reduce((sum, group) => sum + group.summary.closingCredit, 0));
+
+        return {
+            branch: {
+                id: branch.id,
+                code: branch.code,
+                name: branch.name,
+                amountReceivable: money(amountReceivable),
+                amountPayable: money(amountPayable)
+            },
+            category,
+            summary: {
+                openingBalance,
+                totalTransactions: groups.reduce((sum, group) => sum + group.summary.totalTransactions, 0),
+                totalIncome,
+                totalExpense,
+                closingBalance: money(openingBalance + totalIncome - totalExpense),
+                closingDebit,
+                closingCredit
+            },
+            groups,
+            entries
+        };
+    }
+
     static async getLedgerByBranchId(
         actor: any,
         branchId: string,
         category?:
             | "ACCOUNTING_LEDGER"
             | "CASH"
+            | "BANK"
             | "GST"
             | "DEBTORS"
             | "CREDITORS",
              query?: {
                 startDate?: string;
                 endDate?: string;
+                book?: "CASH" | "BANK";
             }
     ) {
         if (!actor?.id) {
@@ -1407,6 +2110,19 @@ export class LedgerService {
             throw new ApiError(
                 "Branch not found",
                 404
+            );
+        }
+
+        const fundCategory = category === "CASH" || category === "BANK"
+            ? category
+            : query?.book;
+
+        if (fundCategory === "CASH" || fundCategory === "BANK") {
+            return this.getBranchFundBook(
+                branch,
+                fundCategory,
+                startDate,
+                endDate
             );
         }
 
@@ -1520,197 +2236,6 @@ export class LedgerService {
 
         switch (category) {
 
-            case "CASH": {
-
-                const branchLedgers =
-                    await prisma.ledger.findMany({
-                        where: {
-                            branchId,
-                            category: {
-                                in: [
-                                    LedgerType.CUSTOMER,
-                                    LedgerType.VENDOR
-                                ]
-                            }
-                        }
-                    });
-
-                let amountReceivable = 0;
-                let amountPayable = 0;
-
-                for (const ledger of branchLedgers) {
-
-                    const balance =
-                        await this.calculateLedgerBalance(
-                            ledger.id
-                        );
-
-                    if (
-                        ledger.category === LedgerType.CUSTOMER
-                    ) {
-                        amountReceivable +=
-                            Math.abs(balance.closingBalance);
-                    }
-
-                    if (
-                        ledger.category === LedgerType.VENDOR
-                    ) {
-                        amountPayable +=
-                            Math.abs(balance.closingBalance);
-                    }
-                }
-
-                const transactions =
-                    await prisma.transaction.findMany({
-
-                       where: {
-
-                        branchId,
-
-                        status:
-                            TransactionStatus.APPROVED,
-
-                        paymentMode:
-                            PaymentMode.OFFLINE,
-
-                        ...(startDate || endDate
-                            ? {
-                                createdAt: {
-                                    ...(startDate && {
-                                        gte: startDate
-                                    }),
-                                    ...(endDate && {
-                                        lte: endDate
-                                    })
-                                }
-                            }
-                            : {})
-                    },
-
-                        include: {
-                            agency: true,
-                            thirdPartyAgency: true
-                        },
-
-                        orderBy: {
-                            createdAt: "desc"
-                        }
-                    });
-
-                    // console.log(
-                    //     "CASH TXNS",
-                    //     transactions.length
-                    // );
-
-                    // console.table(
-                    //     transactions.map(x => ({
-                    //         transactionNo: x.transactionNo,
-                    //         amount: x.amount,
-                    //         paymentMode: x.paymentMode,
-                    //         direction: x.direction,
-                    //         agencyId: x.agencyId,
-                    //         thirdPartyAgencyId: x.thirdPartyAgencyId
-                    //     }))
-                    // );
-
-                let balance = 0;
-
-                const rows =
-                    transactions.map((txn, index) => {
-
-                        const income =
-                            txn.direction === TransactionDirection.INWARD
-                                ? Number(txn.amount)
-                                : 0;
-
-                        const expense =
-                            txn.direction === TransactionDirection.OUTWARD
-                                ? Number(txn.amount)
-                                : 0;
-
-                        balance =
-                            balance + income - expense;
-
-                        let description = "";
-
-                        if (
-                            txn.thirdPartyAgency
-                        ) {
-
-                            description =
-                                `${txn.thirdPartyAgency.name} paid on behalf of ${txn.agency?.name}`;
-
-                        } else if (
-                            txn.direction === TransactionDirection.INWARD
-                        ) {
-
-                            description =
-                                `Cash received from ${txn.agency?.name}`;
-
-                        } else {
-
-                            description =
-                                `Cash paid to ${txn.agency?.name}`;
-                        }
-
-                        return {
-
-                            serialNo:
-                                index + 1,
-
-                            date:
-                                formatISTDate(txn.createdAt),
-
-                            description,
-
-                            income,
-
-                            expense,
-
-                            balance
-                        };
-                    });
-
-                return {
-
-                    branch: {
-                        id: branch.id,
-                        code: branch.code,
-                        name: branch.name,
-
-                        amountReceivable:
-                            money(amountReceivable),
-
-                        amountPayable:
-                            money(amountPayable)
-                    },
-
-                    category: "CASH",
-
-                    summary: {
-
-                        totalTransactions:
-                            rows.length,
-
-                        totalIncome:
-                            rows.reduce(
-                                (s, x) => s + x.income,
-                                0
-                            ),
-
-                        totalExpense:
-                            rows.reduce(
-                                (s, x) => s + x.expense,
-                                0
-                            ),
-
-                        closingBalance:
-                            balance
-                    },
-
-                    entries: rows
-                };
-            }
                 case "GST":
 
                     const gstLedgers =
@@ -4781,6 +5306,36 @@ export class LedgerService {
         });
     }
 
+    private static async resolveVisibleBankAccountsGroupId(client: DbClient) {
+        const groups = await client.ledgerGroup.findMany({
+            select: { id: true, code: true, name: true, parentId: true }
+        });
+        const currentAssetIds = new Set(
+            groups
+                .filter((group: { name: string }) => headingKey(group.name) === "currentassets")
+                .map((group: { id: string }) => group.id)
+        );
+        const candidates = groups.filter((group: {
+            name: string;
+            code: string;
+            parentId: string | null;
+        }) =>
+            Boolean(group.parentId) &&
+            currentAssetIds.has(group.parentId) &&
+            (headingKey(group.name) === "bankaccounts" || group.code === "BANK_ACCOUNTS")
+        );
+        const preferred = candidates.find((group: { code: string }) =>
+            group.code === "BANK_ACCOUNTS"
+        ) || candidates[0];
+        return preferred?.id as string | undefined;
+    }
+
+    /**
+     * Post a receipt or payment onto the bank the user selected.
+     * When that account number is already a Bank Accounts ledger, the
+     * movement is added there. Otherwise a ledger is created under the
+     * visible Bank Accounts group.
+     */
     private static async getBankAccountLedger(
         client: DbClient,
         branchId: string,
@@ -4794,18 +5349,60 @@ export class LedgerService {
             return this.getBankLedger(client, branchId);
         }
 
+        const groups = await client.ledgerGroup.findMany({
+            select: { id: true, code: true, name: true }
+        });
+        const bankGroupIds = groups
+            .filter((group: { name: string; code: string }) =>
+                headingKey(group.name) === "bankaccounts" || group.code === "BANK_ACCOUNTS"
+            )
+            .map((group: { id: string }) => group.id);
+        if (bankGroupIds.length > 0) {
+            const ledgers = await client.ledger.findMany({
+                where: {
+                    branchId,
+                    isActive: true,
+                    groupId: { in: bankGroupIds }
+                }
+            });
+            const matches = ledgers.filter((ledger: { name: string }) =>
+                ledgerNameMatchesBankAccount(ledger.name, bankAccount.accountNumber)
+            );
+            const existing = matches.find((ledger: { code: string }) =>
+                !isOperationalBankLedgerCode(ledger.code)
+            ) || matches[0];
+            if (existing) return existing;
+        }
+
         const branchCode = await this.getBranchCode(client, branchId);
         const bankName = String(bankAccount.bankName || "Bank Account")
             .replace(/\s+/g, " ")
             .trim();
-
-        return this.getOrCreateLedger(client, {
+        const accountNumber = String(bankAccount.accountNumber || "")
+            .replace(/\s+/g, " ")
+            .trim();
+        const visibleGroupId = await this.resolveVisibleBankAccountsGroupId(client);
+        const name = accountNumber ? `${bankName} - ${accountNumber}` : bankName;
+        const ledger = await this.getOrCreateLedger(client, {
             code: `BANK-ACCOUNT-${branchCode}-${bankAccount.id.substring(0, 8).toUpperCase()}`,
-            name: bankName,
+            name,
             category: LedgerType.BANK,
             groupCode: "BANK_ACCOUNTS",
+            groupId: visibleGroupId,
             nature: LedgerNature.DEBIT,
             branchId
+        });
+
+        const placedOnVisibleGroup = !visibleGroupId || ledger.groupId === visibleGroupId;
+        const nameHasAccount = !accountNumber || String(ledger.name).includes(accountNumber);
+        if (placedOnVisibleGroup && nameHasAccount) return ledger;
+
+        return client.ledger.update({
+            where: { id: ledger.id },
+            data: {
+                ...(visibleGroupId ? { groupId: visibleGroupId } : {}),
+                name
+            }
         });
     }
 
@@ -6075,8 +6672,43 @@ export class LedgerService {
         const roundOff =
             Number(purchase.roundOffAmount);
 
-        const vendorAmount =
-            Number(purchase.grandTotal);
+        const assetOrder = purchase.purchaseOrderId
+            ? await tx.purchaseOrder.findUnique({
+                where: { id: purchase.purchaseOrderId },
+                select: { orderType: true }
+            })
+            : null;
+
+        const assetPurchase = assetOrder?.orderType === "ASSET";
+        const vendorAmount = Number(purchase.grandTotal);
+        const assetDebits: VoucherEntryPayload[] = [];
+        if (assetPurchase) {
+            const assetItems = await tx.purchaseItem.findMany({
+                where: { purchaseId: purchase.id }
+            });
+            const byLedger = new Map<string, { amount: number; name: string }>();
+            for (const item of assetItems) {
+                if (!item.ledgerId) {
+                    throw new ApiError("Asset purchase line has no ledger", 400);
+                }
+                const current = byLedger.get(item.ledgerId) || {
+                    amount: 0,
+                    name: item.assetName || "Asset"
+                };
+                current.amount = money(current.amount + Number(item.taxableAmount));
+                byLedger.set(item.ledgerId, current);
+            }
+            for (const [ledgerId, row] of byLedger) {
+                if (row.amount <= 0) continue;
+                assetDebits.push({
+                    ledgerId,
+                    entryType: EntryType.DEBIT,
+                    amount: row.amount,
+                    branchId: purchase.branchId,
+                    narration: `Invoice:${purchase.invoiceNo} ${row.name}`
+                });
+            }
+        }
 
         const gstEntries: VoucherEntryPayload[] = [];
 
@@ -6162,14 +6794,16 @@ export class LedgerService {
 
             entries: [
 
-                {
-                    ledgerId: purchaseLedger.id,
-                    entryType: EntryType.DEBIT,
-                    amount: Number(purchase.subtotalAmount),
-                    branchId: purchase.branchId,
-                    narration:
-                        `Invoice:${purchase.invoiceNo} Purchase Value`
-                },
+                ...(assetPurchase
+                    ? assetDebits
+                    : [{
+                        ledgerId: purchaseLedger.id,
+                        entryType: EntryType.DEBIT,
+                        amount: Number(purchase.subtotalAmount),
+                        branchId: purchase.branchId,
+                        narration:
+                            `Invoice:${purchase.invoiceNo} Purchase Value`
+                    }]),
 
                 ...gstEntries,
 
@@ -6191,14 +6825,18 @@ export class LedgerService {
                     }]
                     : []),
 
-                {
-                    ledgerId: vendorLedger.id,
-                    entryType: EntryType.CREDIT,
-                    amount: Number(purchase.grandTotal),
-                    branchId: purchase.branchId,
-                    narration:
-                        `Invoice:${purchase.invoiceNo} Vendor Payable`
-                }
+                ...(money(vendorAmount) === 0
+                    ? []
+                    : [{
+                        ledgerId: vendorLedger.id,
+                        entryType: vendorAmount > 0
+                            ? EntryType.CREDIT
+                            : EntryType.DEBIT,
+                        amount: Math.abs(vendorAmount),
+                        branchId: purchase.branchId,
+                        narration:
+                            `Invoice:${purchase.invoiceNo} Vendor Payable`
+                    }])
 
             ]
         }, tx);
@@ -6252,6 +6890,14 @@ export class LedgerService {
         const roundOff =
             Number(sale.roundOffAmount);
 
+        const assetOrder = sale.salesOrderId
+            ? await tx.salesOrder.findUnique({
+                where: { id: sale.salesOrderId },
+                select: { orderType: true }
+            })
+            : null;
+        const assetSale = assetOrder?.orderType === "ASSET";
+
         // The database schema contains tcsAmount, but older generated Prisma
         // clients may not expose it on the inferred Sale type yet.
         const saleWithTcs = sale as typeof sale & { tcsAmount?: unknown };
@@ -6287,6 +6933,36 @@ export class LedgerService {
             });
         }
 
+        const customerAmount = Number(sale.grandTotal);
+        const assetCredits: VoucherEntryPayload[] = [];
+        if (assetSale) {
+            const assetItems = await tx.salesItem.findMany({
+                where: { saleId: sale.id }
+            });
+            const byLedger = new Map<string, { amount: number; name: string }>();
+            for (const item of assetItems) {
+                if (!item.ledgerId) {
+                    throw new ApiError("Asset sale line has no ledger", 400);
+                }
+                const current = byLedger.get(item.ledgerId) || {
+                    amount: 0,
+                    name: item.assetName || "Asset"
+                };
+                current.amount = money(current.amount + Number(item.taxableAmount));
+                byLedger.set(item.ledgerId, current);
+            }
+            for (const [ledgerId, row] of byLedger) {
+                if (row.amount <= 0) continue;
+                assetCredits.push({
+                    ledgerId,
+                    entryType: EntryType.CREDIT,
+                    amount: row.amount,
+                    branchId: sale.branchId,
+                    narration: `Invoice:${sale.invoiceNo} ${row.name}`
+                });
+            }
+        }
+
         return this.createVoucher({
             voucherType: VoucherType.SALE,
             sourceId: sale.id,
@@ -6298,23 +6974,29 @@ export class LedgerService {
 
             entries: [
 
-                {
-                    ledgerId: customerLedger.id,
-                    entryType: EntryType.DEBIT,
-                    amount: Number(sale.grandTotal),
-                    branchId: sale.branchId,
-                    narration:
-                        `Invoice:${sale.invoiceNo} Customer Receivable`
-                },
+                ...(money(customerAmount) === 0
+                    ? []
+                    : [{
+                        ledgerId: customerLedger.id,
+                        entryType: customerAmount > 0
+                            ? EntryType.DEBIT
+                            : EntryType.CREDIT,
+                        amount: Math.abs(customerAmount),
+                        branchId: sale.branchId,
+                        narration:
+                            `Invoice:${sale.invoiceNo} Customer Receivable`
+                    }]),
 
-                {
-                    ledgerId: salesLedger.id,
-                    entryType: EntryType.CREDIT,
-                    amount: Number(sale.subTotalAmount),
-                    branchId: sale.branchId,
-                    narration:
-                        `Invoice:${sale.invoiceNo} Sales`
-                },
+                ...(assetSale
+                    ? assetCredits
+                    : [{
+                        ledgerId: salesLedger.id,
+                        entryType: EntryType.CREDIT,
+                        amount: Number(sale.subTotalAmount),
+                        branchId: sale.branchId,
+                        narration:
+                            `Invoice:${sale.invoiceNo} Sales`
+                    }]),
 
                 ...gstLines,
 

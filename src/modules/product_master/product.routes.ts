@@ -28,15 +28,12 @@ router.use(authMiddleware);
  *           schema:
  *             type: object
  *             required:
- *               - sku
  *               - name
  *               - category
  *               - baseUnit
  *               - operationalUnit
  *               - sellPricePerUnit
  *             properties:
- *               sku:
- *                 type: string
  *               name:
  *                 type: string
  *               category:
@@ -73,35 +70,6 @@ router.use(authMiddleware);
  *                 type: number
  *               sellPricePerUnit:
  *                 type: number
- *               recipe:
- *                 type: object
- *                 description: Required when productType is MANUFACTURED or BOTH
- *                 properties:
- *                   outputQuantity:
- *                     type: number
- *                   outputUnit:
- *                     type: string
- *                     enum:
- *                       - KG
- *                       - LTR
- *                       - MT
- *                   remarks:
- *                     type: string
- *                   items:
- *                     type: array
- *                     items:
- *                       type: object
- *                       properties:
- *                         productId:
- *                           type: string
- *                         quantity:
- *                           type: number
- *                         unit:
- *                           type: string
- *                           enum:
- *                             - KG
- *                             - LTR
- *                             - MT
  *     responses:
  *       201:
  *         description: Product created successfully
@@ -127,7 +95,7 @@ router.post(
  *         name: search
  *         schema:
  *           type: string
- *         description: Search by product name or SKU
+ *         description: Search by product name
  *       - in: query
  *         name: productName
  *         schema:

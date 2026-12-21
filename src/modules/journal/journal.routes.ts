@@ -102,6 +102,9 @@ router.put("/category/:categoryId", checkPermission("JOURNAL:WRITE"), JournalCon
  *         description: Journal categories retrieved successfully
  */
 router.get("/categories", checkPermission("JOURNAL:VIEW"), JournalController.listJournalCategories);
+router.get("/tax-categories", checkPermission("JOURNAL:VIEW"), JournalController.listTaxCategories);
+router.get("/expense-categories", checkPermission("JOURNAL:VIEW"), JournalController.listDirectExpenseCategories);
+router.post("/expense-ledgers", checkPermission("JOURNAL:WRITE"), JournalController.createDirectExpenseLedger);
 
 /**
  * @openapi

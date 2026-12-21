@@ -173,3 +173,40 @@ export const sumTrialBalanceEntryGroups = (
 
     return map;
 };
+
+/**
+ * A real bank account number. Import placeholders such as
+ * `IMPORT-BOM-…` do not contain nine contiguous digits, so they are
+ * not matched onto a Tally bank ledger.
+ */
+export const bankAccountNumberKey = (value: unknown) => {
+    const digits = String(value ?? "").replace(/\D/g, "");
+    return digits.length >= 9 ? digits : "";
+};
+
+export const ledgerNameMatchesBankAccount = (
+    ledgerName: unknown,
+    accountNumber: unknown
+) => {
+    const key = bankAccountNumberKey(accountNumber);
+    if (!key) return false;
+    return String(ledgerName ?? "").replace(/\D/g, "").includes(key);
+};
+
+export const isOperationalBankLedgerCode = (code: unknown) =>
+    String(code ?? "").toUpperCase().startsWith("BANK-ACCOUNT-");
+
+/**
+ * Trial Balance hides extra imported bank names on the Tally branch.
+ * A bank the user picked on a receipt or payment, and the ledger posted
+ * for that account, stay visible.
+ */
+export const keepBankAccountTrialBalanceRow = (
+    row: { account?: unknown; ledgerCode?: unknown },
+    accountNumbers: readonly string[]
+) => {
+    if (isOperationalBankLedgerCode(row.ledgerCode)) return true;
+    return accountNumbers.some(number =>
+        ledgerNameMatchesBankAccount(row.account, number)
+    );
+};

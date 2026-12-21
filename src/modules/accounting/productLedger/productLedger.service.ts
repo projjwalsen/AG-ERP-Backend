@@ -796,7 +796,6 @@ export class ProductLedgerService {
             product: {
                 id: product.id,
                 name: product.name,
-                sku: product.sku,
                 category: product.category,
                 baseUnit: product.baseUnit,
                 density: product.density ? Number(product.density) : null,
@@ -1016,7 +1015,6 @@ export class ProductLedgerService {
             product: {
                 id: product.id,
                 name: product.name,
-                sku: product.sku,
                 category: product.category,
                 baseUnit: product.baseUnit,
                 density: product.density ? Number(product.density) : null,
@@ -1130,7 +1128,6 @@ export class ProductLedgerService {
                                 product: {
                                     OR: [
                                         { name: { contains: search, mode: "insensitive" } },
-                                        { sku: { contains: search, mode: "insensitive" } },
                                     ]
                                 }
                             }
@@ -1191,7 +1188,6 @@ export class ProductLedgerService {
                 code: l.code,
                 productId: l.productId,
                 productName: l.product.name,
-                productSKU: l.product.sku,
                 productCategory: l.product.category,
                 baseUnit: l.product.baseUnit,
                 globalStockKG: stock.globalStockKG,

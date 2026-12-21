@@ -24,7 +24,6 @@ import { SalesService } from "../modules/sales/sales.service";
  */
 
 const PRODUCT_NAME = "SCRAP DRUM";
-const PRODUCT_SKU = "SCRAP-DRUM-SEED-2026";
 const INVOICES = ["APM/G2526/0433"];
 const SEED_REFERENCE_PREFIX = "SEED_SCRAP_DRUMS_SALE_IMPORT_2026";
 
@@ -268,7 +267,6 @@ async function main() {
     if (!product) {
         product = await prisma.product.create({
             data: {
-                sku: PRODUCT_SKU,
                 name: PRODUCT_NAME,
                 productType: ProductType.PURCHASED,
                 baseUnit: ProductUnit.NOS,

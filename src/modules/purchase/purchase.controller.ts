@@ -23,9 +23,19 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             totalIGSTAmount,
             totalGSTAmount,
             grandTotal,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
 
             remarks,
             path,
+            purchaseOrderId,
+            applyAdvance,
 
             transport,
 
@@ -47,8 +57,18 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             totalIGSTAmount,
             totalGSTAmount,
             grandTotal,
+            isTdsApplicable,
+            tdsPercent,
+            tdsAmount,
+            tdsCategoryId,
+            isTcsApplicable,
+            tcsPercent,
+            tcsAmount,
+            tcsCategoryId,
             remarks,
             path,
+            purchaseOrderId,
+            applyAdvance,
             transport,
             items,
         });
@@ -159,6 +179,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             roundOffAmount,
             remarks,
             path,
+            applyAdvance,
             transport,
             items,
         } = req.body;
@@ -173,6 +194,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             roundOffAmount,
             remarks,
             path,
+            applyAdvance,
             transport,
             items,
         });
@@ -186,3 +208,79 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
         next(error);
     }
 }
+
+export const uploadPurchaseAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { purchaseId } = (req as any).params;
+        const file = (req as any).file as Express.Multer.File | undefined;
+
+        const attachment = await PurchaseService.uploadPurchaseAttachment(
+            actor,
+            purchaseId,
+            file
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Purchase attachment uploaded successfully",
+            data: attachment
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const viewPurchaseAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { purchaseId } = (req as any).params;
+
+        const file = await PurchaseService.getPurchaseAttachmentFile(
+            actor,
+            purchaseId
+        );
+
+        res.setHeader("Content-Type", file.mimeType);
+        res.setHeader(
+            "Content-Disposition",
+            `inline; filename="${file.originalName.replace(/"/g, "")}"`
+        );
+
+        return res.sendFile(file.absolutePath);
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const deletePurchaseAttachment = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const actor = (req as any).user;
+        const { purchaseId } = (req as any).params;
+
+        const result = await PurchaseService.deletePurchaseAttachment(
+            actor,
+            purchaseId
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Purchase attachment deleted successfully",
+            data: result
+        });
+    } catch (error) {
+        next(error);
+    }
+};
