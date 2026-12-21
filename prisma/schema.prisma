@@ -228,6 +228,17 @@ model Agency {
 
   gstin String? @unique
 
+  gstLegalName        String?
+  gstTradeName        String?
+  gstStatus           String?
+  gstTaxpayerType     String?
+  gstRegistrationDate DateTime? @db.Date
+  gstBlockStatus      String?
+  gstAddress          String?
+  gstStateCode        String?
+  gstPinCode          String?
+  gstVerifiedAt       DateTime?
+
   contactPerson String?
   mobileNumber  String?
   email         String?
@@ -249,6 +260,11 @@ model Agency {
 
   panNo String?
   cstNo String?
+
+  creditPeriodEnabled Boolean @default(false)
+  creditPeriodDays    Int?
+  creditLimitEnabled  Boolean @default(false)
+  creditLimit         Decimal? @db.Decimal(18, 2)
 
   isTdsApplicable Boolean?
   isTcsApplicable Boolean?
@@ -327,6 +343,11 @@ enum ProductUnit {
   NOS
 }
 
+enum OrderLineType {
+  INVENTORY
+  ASSET
+}
+
 enum ProductType {
   PURCHASED
   MANUFACTURED
@@ -363,8 +384,6 @@ enum ProductMovementDirection {
 
 model Product {
   id String @id @default(uuid())
-
-  sku String @unique
 
   name        String
   category    String?
@@ -410,7 +429,6 @@ model Product {
   purchaseOrderItems        PurchaseOrderItem[]
   salesOrderItems           SalesOrderItem[]
 
-  @@index([sku])
   @@index([category])
   @@index([hsnNo, name])
 }
@@ -629,6 +647,13 @@ model Purchase {
 
   grandTotal Decimal @default(0.00) @db.Decimal(18, 2)
 
+  /**
+   * When true, approved advance payments for this vendor are adjusted
+   * against the invoice on approval. The balance stays payable through
+   * the normal payment modes.
+   */
+  applyAdvance Boolean @default(false)
+
   isTdsApplicable Boolean?
   tdsPercent      Decimal? @db.Decimal(5, 2)
   tdsAmount       Decimal? @db.Decimal(18, 2)
@@ -758,13 +783,17 @@ model PurchaseItem {
   purchaseId String
   purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
 
-  productId String
-  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  assetName String?
+  ledgerId  String?
+  ledger    Ledger? @relation("PurchaseAssetLedger", fields: [ledgerId], references: [id], onDelete: SetNull)
 
   batchId String?
   batch   InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
 
-  batchNo  String
+  batchNo  String @default("")
   quantity Decimal     @db.Decimal(18, 3)
   unit     ProductUnit
 
@@ -853,6 +882,13 @@ model Sale {
   totalIGSTAmount Decimal @default(0.00) @db.Decimal(18, 2)
 
   grandTotal Decimal @default(0.00) @db.Decimal(18, 2)
+
+  /**
+   * When true, approved advance receipts for this customer are adjusted
+   * against the invoice on approval. The balance stays collectable through
+   * the normal payment modes.
+   */
+  applyAdvance Boolean @default(false)
 
   createdById String?
   createdBy   User?   @relation("SaleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -944,11 +980,15 @@ model SalesItem {
   saleId String
   sale   Sale   @relation(fields: [saleId], references: [id], onDelete: Cascade)
 
-  productId String
-  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
 
-  batchId String
-  batch   InventoryBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  assetName String?
+  ledgerId  String?
+  ledger    Ledger? @relation("SaleAssetLedger", fields: [ledgerId], references: [id], onDelete: SetNull)
+
+  batchId String?
+  batch   InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   quantity Decimal     @db.Decimal(18, 3)
   unit     ProductUnit
@@ -1039,6 +1079,9 @@ model Transaction {
   id String @id @default(uuid())
 
   transactionNo String @unique
+
+  // Auto reference for Advance Payment (ADV-P-) and Advance Receipt (ADV-R-).
+  advanceRefNo String? @unique
 
   status TransactionStatus @default(PENDING)
 
@@ -1180,6 +1223,11 @@ model LedgerGroup {
 
   ledgers Ledger[]
 
+  purchaseOrderItemGroups    PurchaseOrderItem[] @relation("PoItemGroup")
+  purchaseOrderItemSubGroups PurchaseOrderItem[] @relation("PoItemSubGroup")
+  salesOrderItemGroups       SalesOrderItem[]    @relation("SoItemGroup")
+  salesOrderItemSubGroups    SalesOrderItem[]    @relation("SoItemSubGroup")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1238,6 +1286,11 @@ model Ledger {
 
   entries      LedgerEntry[]
   journalHeads JournalHead[]
+
+  purchaseOrderAssetItems PurchaseOrderItem[] @relation("PoAssetLedger")
+  salesOrderAssetItems    SalesOrderItem[]    @relation("SoAssetLedger")
+  purchaseAssetItems      PurchaseItem[]      @relation("PurchaseAssetLedger")
+  salesAssetItems         SalesItem[]         @relation("SaleAssetLedger")
 
   @@index([agencyId, branchId])
   @@index([productId])
@@ -1812,6 +1865,9 @@ model Journal {
 
   saleId String? @unique
   sale   Sale? @relation("SaleHiringJournal", fields: [saleId], references: [id], onDelete: SetNull)
+
+  purchaseOrderAssetItem PurchaseOrderItem? @relation("PoAssetJournal")
+  salesOrderAssetItem    SalesOrderItem?    @relation("SoAssetJournal")
   
 
   createdById String?
@@ -1872,6 +1928,12 @@ model PurchaseOrder {
 
   remarks String?
 
+  /**
+   * Inventory orders buy products. Asset orders buy named assets
+   * and do not move stock.
+   */
+  orderType OrderLineType @default(INVENTORY)
+
   status PurchaseOrderStatus @default(PENDING)
 
   /**
@@ -1915,9 +1977,25 @@ model PurchaseOrderItem {
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId],references: [id],onDelete: Cascade)
 
-  productId String
+  productId String?
 
-  product Product @relation(fields: [productId],references: [id],onDelete: Restrict)
+  product Product? @relation(fields: [productId],references: [id],onDelete: Restrict)
+
+  assetName String?
+
+  ledgerGroupId String?
+  ledgerGroup   LedgerGroup? @relation("PoItemGroup", fields: [ledgerGroupId], references: [id], onDelete: SetNull)
+
+  ledgerSubGroupId String?
+  ledgerSubGroup   LedgerGroup? @relation("PoItemSubGroup", fields: [ledgerSubGroupId], references: [id], onDelete: SetNull)
+
+  ledgerCategory LedgerType?
+
+  ledgerId String?
+  ledger   Ledger? @relation("PoAssetLedger", fields: [ledgerId], references: [id], onDelete: SetNull)
+
+  journalId String? @unique
+  journal   Journal? @relation("PoAssetJournal", fields: [journalId], references: [id], onDelete: SetNull)
 
   /** Ordered quantity */
   quantity Decimal @db.Decimal(18, 3)
@@ -1980,6 +2058,12 @@ model SalesOrder {
 
   remarks String?
 
+  /**
+   * Inventory orders sell products. Asset orders sell named assets
+   * and do not move stock.
+   */
+  orderType OrderLineType @default(INVENTORY)
+
   status SalesOrderStatus @default(PENDING)
 
   /**
@@ -2023,9 +2107,25 @@ model SalesOrderItem {
 
   salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
 
-  productId String
+  productId String?
 
-  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product Product? @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  assetName String?
+
+  ledgerGroupId String?
+  ledgerGroup   LedgerGroup? @relation("SoItemGroup", fields: [ledgerGroupId], references: [id], onDelete: SetNull)
+
+  ledgerSubGroupId String?
+  ledgerSubGroup   LedgerGroup? @relation("SoItemSubGroup", fields: [ledgerSubGroupId], references: [id], onDelete: SetNull)
+
+  ledgerCategory LedgerType?
+
+  ledgerId String?
+  ledger   Ledger? @relation("SoAssetLedger", fields: [ledgerId], references: [id], onDelete: SetNull)
+
+  journalId String? @unique
+  journal   Journal? @relation("SoAssetJournal", fields: [journalId], references: [id], onDelete: SetNull)
 
   /** Ordered quantity */
   quantity Decimal @db.Decimal(18, 3)

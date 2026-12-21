@@ -37,8 +37,7 @@ async function main() {
             throw new Error(`❌ Product not found with ID: ${PRODUCT_ID}`);
         }
 
-        console.log(`✅ Found product: ${product.name} (${product.sku})`);
-        console.log(`   SKU: ${product.sku}\n`);
+        console.log(`✅ Found product: ${product.name}\n`);
 
         // Step 2: Create ProductLedger if doesn't exist
         let ledger = await prisma.productLedger.findUnique({

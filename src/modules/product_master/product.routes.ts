@@ -28,15 +28,12 @@ router.use(authMiddleware);
  *           schema:
  *             type: object
  *             required:
- *               - sku
  *               - name
  *               - category
  *               - baseUnit
  *               - operationalUnit
  *               - sellPricePerUnit
  *             properties:
- *               sku:
- *                 type: string
  *               name:
  *                 type: string
  *               category:
@@ -98,7 +95,7 @@ router.post(
  *         name: search
  *         schema:
  *           type: string
- *         description: Search by product name or SKU
+ *         description: Search by product name
  *       - in: query
  *         name: productName
  *         schema:

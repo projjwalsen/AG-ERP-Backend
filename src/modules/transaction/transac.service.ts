@@ -190,14 +190,57 @@ export class TransactionService {
         return `${prefix}${String(sequence).padStart(6, "0")}`;
     }
 
-    private static isAdvanceTransaction(
-        transaction: Pick<Transaction, "purchaseOrderId" | "salesOrderId">
+    /**
+     * Advance Payment: ADV-P-98233W
+     * Advance Receipt: ADV-R-23432G
+     */
+    private static async generateAdvanceRefNo(
+        tx: Prisma.TransactionClient,
+        direction: TransactionDirection
     ) {
-        return Boolean(transaction.purchaseOrderId || transaction.salesOrderId);
+        const prefix =
+            direction === TransactionDirection.INWARD
+                ? "ADV-R-"
+                : "ADV-P-";
+
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const digits = String(Math.floor(Math.random() * 100000)).padStart(5, "0");
+            const letter = String.fromCharCode(65 + Math.floor(Math.random() * 26));
+            const advanceRefNo = `${prefix}${digits}${letter}`;
+            const existing = await tx.transaction.findFirst({
+                where: { advanceRefNo },
+                select: { id: true }
+            });
+            if (!existing) return advanceRefNo;
+        }
+
+        throw new ApiError("Could not generate an advance reference number", 500);
+    }
+
+    private static advanceRemarks(advanceRefNo: string, direction: TransactionDirection) {
+        const kind =
+            direction === TransactionDirection.INWARD
+                ? "Receipt"
+                : "Payment";
+        return `${kind} against reference no. ${advanceRefNo}`;
+    }
+
+    private static isAdvanceTransaction(
+        transaction: Pick<Transaction, "purchaseOrderId" | "salesOrderId" | "advanceRefNo">
+    ) {
+        return Boolean(
+            transaction.purchaseOrderId ||
+            transaction.salesOrderId ||
+            transaction.advanceRefNo
+        );
     }
 
     private static money(value: unknown) {
         return Math.round(Number(value || 0) * 100) / 100;
+    }
+
+    static readApplyAdvance(value: unknown) {
+        return value === true || value === "true" || value === 1 || value === "1";
     }
 
     private static async getSettings() {
@@ -2375,9 +2418,32 @@ export class TransactionService {
         }
 
         /**
-         * Settlement validation
+         * Settlement validation.
+         * An advance is paid before any invoice, so the agency outstanding
+         * is still 0. Do not apply the lumpsum/third-party outstanding cap.
          */
-        if (!finalPayload.suspense) {
+        const updatingAdvance = this.isAdvanceTransaction(transaction);
+
+        if (updatingAdvance) {
+            if (finalPayload.direction !== transaction.direction) {
+                throw new ApiError(
+                    "Advance payment or receipt direction cannot be changed",
+                    400
+                );
+            }
+
+            if (
+                finalPayload.settlementType !== SettlementType.LUMPSUM &&
+                finalPayload.settlementType !== SettlementType.THIRD_PARTY
+            ) {
+                throw new ApiError(
+                    "Advance settlement type must be LUMPSUM (Direct) or THIRD_PARTY",
+                    400
+                );
+            }
+        }
+
+        if (!finalPayload.suspense && !updatingAdvance) {
 
             await prisma.$transaction(async (tx) => {
 
@@ -2819,27 +2885,24 @@ export class TransactionService {
             );
         }
 
+        const purchaseOrderId = payload.purchaseOrderId?.trim() || null;
+        const salesOrderId = payload.salesOrderId?.trim() || null;
+
         if (payload.direction === TransactionDirection.OUTWARD) {
-            if (!payload.purchaseOrderId) {
-                throw new ApiError(
-                    "Purchase Order is required for Advance Payment",
-                    400
-                );
-            }
-            if (payload.salesOrderId) {
+            if (salesOrderId) {
                 throw new ApiError(
                     "Sales Order is not allowed on Advance Payment",
                     400
                 );
             }
         } else {
-            if (!payload.salesOrderId) {
+            if (!salesOrderId) {
                 throw new ApiError(
                     "Sales Order is required for Advance Receipt",
                     400
                 );
             }
-            if (payload.purchaseOrderId) {
+            if (purchaseOrderId) {
                 throw new ApiError(
                     "Purchase Order is not allowed on Advance Receipt",
                     400
@@ -2902,11 +2965,9 @@ export class TransactionService {
                 }
             }
 
-            let orderTotal = 0;
-
-            if (payload.direction === TransactionDirection.OUTWARD) {
+            if (payload.direction === TransactionDirection.OUTWARD && purchaseOrderId) {
                 const po = await tx.purchaseOrder.findUnique({
-                    where: { id: payload.purchaseOrderId! }
+                    where: { id: purchaseOrderId }
                 });
 
                 if (!po) {
@@ -2947,10 +3008,9 @@ export class TransactionService {
                     );
                 }
 
-                orderTotal = summary.orderTotal;
-            } else {
+            } else if (payload.direction === TransactionDirection.INWARD) {
                 const so = await tx.salesOrder.findUnique({
-                    where: { id: payload.salesOrderId! }
+                    where: { id: salesOrderId! }
                 });
 
                 if (!so) {
@@ -2991,10 +3051,13 @@ export class TransactionService {
                     );
                 }
 
-                orderTotal = summary.orderTotal;
             }
 
             const transactionNo = await this.generateAdvanceTransactionNo(
+                tx,
+                payload.direction
+            );
+            const advanceRefNo = await this.generateAdvanceRefNo(
                 tx,
                 payload.direction
             );
@@ -3002,6 +3065,7 @@ export class TransactionService {
             return tx.transaction.create({
                 data: {
                     transactionNo,
+                    advanceRefNo,
                     status: TransactionStatus.PENDING,
                     settlementType: payload.settlementType,
                     branchId: payload.branchId,
@@ -3013,8 +3077,8 @@ export class TransactionService {
                         payload.settlementType === SettlementType.THIRD_PARTY
                             ? payload.thirdPartyAgencyId || null
                             : null,
-                    purchaseOrderId: payload.purchaseOrderId || null,
-                    salesOrderId: payload.salesOrderId || null,
+                    purchaseOrderId,
+                    salesOrderId,
                     amount: payload.amount,
                     transactionDate: payload.transactionDate
                         ? new Date(payload.transactionDate)
@@ -3027,9 +3091,10 @@ export class TransactionService {
                     paymentThrough: payload.paymentThrough,
                     transactionRefNo: payload.transactionRefNo || null,
                     referenceNo: payload.referenceNo || null,
-                    remarks:
-                        payload.remarks?.trim() ||
-                        `Advance against order (order total ${orderTotal})`,
+                    remarks: this.advanceRemarks(
+                        advanceRefNo,
+                        payload.direction
+                    ),
                     createdById: actor.id
                 },
                 include: {
@@ -3049,10 +3114,235 @@ export class TransactionService {
         });
     }
 
+    private static applicableAdvanceWhere(params: {
+        agencyId: string;
+        branchId: string;
+        direction: TransactionDirection;
+        purchaseOrderId?: string | null;
+        salesOrderId?: string | null;
+    }) {
+        const orderMatch = params.direction === TransactionDirection.OUTWARD && params.purchaseOrderId
+            ? [{ purchaseOrderId: params.purchaseOrderId }]
+            : params.direction === TransactionDirection.INWARD && params.salesOrderId
+                ? [{ salesOrderId: params.salesOrderId }]
+                : [];
+
+        return {
+            status: TransactionStatus.APPROVED,
+            agencyId: params.agencyId,
+            branchId: params.branchId,
+            direction: params.direction,
+            OR: [
+                ...orderMatch,
+                {
+                    advanceRefNo: { not: null },
+                    purchaseOrderId: null,
+                    salesOrderId: null
+                }
+            ]
+        };
+    }
+
+    private static unappliedAdvanceAmount(advance: {
+        amount: unknown;
+        allocations: { allocatedAmount: unknown }[];
+    }) {
+        const alreadyApplied = advance.allocations.reduce(
+            (sum, allocation) => sum + Number(allocation.allocatedAmount),
+            0
+        );
+        return this.money(Math.max(Number(advance.amount) - alreadyApplied, 0));
+    }
+
+    private static async loadApplicableAdvances(
+        client: Prisma.TransactionClient | typeof prisma,
+        params: {
+            agencyId: string;
+            branchId: string;
+            direction: TransactionDirection;
+            purchaseOrderId?: string | null;
+            salesOrderId?: string | null;
+        }
+    ) {
+        const advances = await client.transaction.findMany({
+            where: this.applicableAdvanceWhere(params),
+            include: { allocations: true },
+            orderBy: { createdAt: "asc" }
+        });
+
+        return advances.sort((left, right) => {
+            const leftLinked = left.purchaseOrderId || left.salesOrderId ? 0 : 1;
+            const rightLinked = right.purchaseOrderId || right.salesOrderId ? 0 : 1;
+            if (leftLinked !== rightLinked) return leftLinked - rightLinked;
+            return left.createdAt.getTime() - right.createdAt.getTime();
+        });
+    }
+
     /**
-     * When a Sale/Purchase created from SO/PO is approved,
-     * auto-allocate approved unapplied advances to the invoice.
-     * Invoice outstanding becomes grandTotal - applied advances.
+     * Approved advances that can be adjusted on a purchase or sale:
+     * advances on the selected order, then approved advances for the
+     * same agency that are not tied to another order.
+     */
+    static async previewApplicableAdvances(
+        actor: any,
+        params: {
+            agencyId?: string;
+            branchId?: string;
+            direction?: TransactionDirection | string;
+            purchaseOrderId?: string | null;
+            salesOrderId?: string | null;
+            invoiceTotal?: number;
+            applyAdvance?: boolean;
+        }
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+        if (!params.agencyId || !params.branchId) {
+            throw new ApiError("Agency and branch are required", 400);
+        }
+        if (
+            params.direction !== TransactionDirection.INWARD &&
+            params.direction !== TransactionDirection.OUTWARD
+        ) {
+            throw new ApiError("Transaction direction is required", 400);
+        }
+
+        return this.buildAdvancePreview(prisma, {
+            agencyId: params.agencyId,
+            branchId: params.branchId,
+            direction: params.direction,
+            purchaseOrderId: params.purchaseOrderId,
+            salesOrderId: params.salesOrderId,
+            invoiceTotal: Number(params.invoiceTotal) || 0,
+            applyAdvance: params.applyAdvance === true
+        });
+    }
+
+    private static async buildAdvancePreview(
+        client: Prisma.TransactionClient | typeof prisma,
+        params: {
+            agencyId: string;
+            branchId: string;
+            direction: TransactionDirection;
+            purchaseOrderId?: string | null;
+            salesOrderId?: string | null;
+            invoiceTotal: number;
+            applyAdvance: boolean;
+        }
+    ) {
+        const invoiceTotal = this.money(params.invoiceTotal);
+        const advances = await this.loadApplicableAdvances(client, params);
+        let pool = params.applyAdvance ? invoiceTotal : 0;
+        let availableAmount = 0;
+        const lines = advances.map((advance) => {
+            const unappliedAmount = this.unappliedAdvanceAmount(advance);
+            availableAmount = this.money(availableAmount + unappliedAmount);
+            const applyAmount = params.applyAdvance
+                ? Math.min(unappliedAmount, pool)
+                : 0;
+            pool = this.money(pool - applyAmount);
+            return {
+                id: advance.id,
+                transactionNo: advance.transactionNo,
+                advanceRefNo: advance.advanceRefNo,
+                amount: Number(advance.amount),
+                unappliedAmount,
+                applyAmount,
+                purchaseOrderId: advance.purchaseOrderId,
+                salesOrderId: advance.salesOrderId,
+                transactionDate: advance.transactionDate
+            };
+        }).filter((line) => line.unappliedAmount > 0);
+
+        const adjustedAmount = params.applyAdvance
+            ? this.money(invoiceTotal - pool)
+            : 0;
+
+        return {
+            applyAdvance: params.applyAdvance,
+            invoiceTotal,
+            availableAmount,
+            adjustedAmount,
+            payableByOtherMode: this.money(invoiceTotal - adjustedAmount),
+            advances: lines
+        };
+    }
+
+    static async describeInvoiceAdvance(params: {
+        status: string;
+        applyAdvance: boolean;
+        invoiceTotal: number;
+        agencyId: string;
+        branchId: string;
+        direction: TransactionDirection;
+        purchaseOrderId?: string | null;
+        salesOrderId?: string | null;
+        purchaseId?: string;
+        saleId?: string;
+    }) {
+        if (params.status === "APPROVED" && (params.purchaseId || params.saleId)) {
+            const allocations = await prisma.transactionAllocation.findMany({
+                where: params.purchaseId
+                    ? { purchaseId: params.purchaseId }
+                    : { saleId: params.saleId },
+                include: {
+                    transaction: {
+                        select: {
+                            id: true,
+                            transactionNo: true,
+                            advanceRefNo: true,
+                            amount: true,
+                            purchaseOrderId: true,
+                            salesOrderId: true,
+                            transactionDate: true
+                        }
+                    }
+                }
+            });
+            const invoiceTotal = this.money(params.invoiceTotal);
+            const adjustedAmount = this.money(
+                allocations.reduce(
+                    (sum, allocation) => sum + Number(allocation.allocatedAmount),
+                    0
+                )
+            );
+            return {
+                applyAdvance: params.applyAdvance,
+                invoiceTotal,
+                availableAmount: adjustedAmount,
+                adjustedAmount,
+                payableByOtherMode: this.money(Math.max(invoiceTotal - adjustedAmount, 0)),
+                advances: allocations.map((allocation) => ({
+                    id: allocation.transaction.id,
+                    transactionNo: allocation.transaction.transactionNo,
+                    advanceRefNo: allocation.transaction.advanceRefNo,
+                    amount: Number(allocation.transaction.amount),
+                    unappliedAmount: 0,
+                    applyAmount: Number(allocation.allocatedAmount),
+                    purchaseOrderId: allocation.transaction.purchaseOrderId,
+                    salesOrderId: allocation.transaction.salesOrderId,
+                    transactionDate: allocation.transaction.transactionDate
+                }))
+            };
+        }
+
+        return this.buildAdvancePreview(prisma, {
+            agencyId: params.agencyId,
+            branchId: params.branchId,
+            direction: params.direction,
+            purchaseOrderId: params.purchaseOrderId,
+            salesOrderId: params.salesOrderId,
+            invoiceTotal: params.invoiceTotal,
+            applyAdvance: params.applyAdvance
+        });
+    }
+
+    /**
+     * When a purchase or sale is approved with applyAdvance, allocate
+     * approved unapplied advances. Invoice outstanding becomes
+     * grandTotal minus the adjusted advance. The rest stays payable
+     * through the normal payment modes.
      */
     static async applyOrderAdvancesToInvoice(
         tx: Prisma.TransactionClient,
@@ -3061,111 +3351,54 @@ export class TransactionService {
             purchaseId?: string;
             salesOrderId?: string | null;
             purchaseOrderId?: string | null;
+            agencyId?: string | null;
+            branchId?: string | null;
             invoiceTotal: number;
+            applyAdvance?: boolean;
         }
     ) {
         const invoiceTotal = this.money(params.invoiceTotal);
 
-        if (invoiceTotal <= 0) {
+        if (!params.applyAdvance || invoiceTotal <= 0 || !params.agencyId || !params.branchId) {
             return {
                 appliedAmount: 0,
-                remainingOutstanding: 0
+                remainingOutstanding: invoiceTotal
             };
         }
+
+        const direction = params.purchaseId
+            ? TransactionDirection.OUTWARD
+            : TransactionDirection.INWARD;
+        const advances = await this.loadApplicableAdvances(tx, {
+            agencyId: params.agencyId,
+            branchId: params.branchId,
+            direction,
+            purchaseOrderId: params.purchaseOrderId,
+            salesOrderId: params.salesOrderId
+        });
 
         let remaining = invoiceTotal;
         let appliedAmount = 0;
 
-        if (params.saleId && params.salesOrderId) {
-            const advances = await tx.transaction.findMany({
-                where: {
-                    salesOrderId: params.salesOrderId,
-                    status: TransactionStatus.APPROVED,
-                    direction: TransactionDirection.INWARD
-                },
-                include: {
-                    allocations: true
-                },
-                orderBy: {
-                    createdAt: "asc"
+        for (const advance of advances) {
+            if (remaining <= 0) break;
+
+            const available = this.unappliedAdvanceAmount(advance);
+            if (available <= 0) continue;
+
+            const allocation = Math.min(available, remaining);
+            await tx.transactionAllocation.create({
+                data: {
+                    transactionId: advance.id,
+                    ...(params.saleId ? { saleId: params.saleId } : {}),
+                    ...(params.purchaseId ? { purchaseId: params.purchaseId } : {}),
+                    sourceType: params.purchaseId ? "PURCHASE" : "SALE",
+                    allocatedAmount: allocation
                 }
             });
 
-            for (const advance of advances) {
-                if (remaining <= 0) break;
-
-                const alreadyApplied = advance.allocations.reduce(
-                    (sum, allocation) =>
-                        sum + Number(allocation.allocatedAmount),
-                    0
-                );
-
-                const available = this.money(
-                    Math.max(Number(advance.amount) - alreadyApplied, 0)
-                );
-
-                if (available <= 0) continue;
-
-                const allocation = Math.min(available, remaining);
-
-                await tx.transactionAllocation.create({
-                    data: {
-                        transactionId: advance.id,
-                        saleId: params.saleId,
-                        sourceType: "SALE",
-                        allocatedAmount: allocation
-                    }
-                });
-
-                remaining = this.money(remaining - allocation);
-                appliedAmount = this.money(appliedAmount + allocation);
-            }
-        }
-
-        if (params.purchaseId && params.purchaseOrderId) {
-            const advances = await tx.transaction.findMany({
-                where: {
-                    purchaseOrderId: params.purchaseOrderId,
-                    status: TransactionStatus.APPROVED,
-                    direction: TransactionDirection.OUTWARD
-                },
-                include: {
-                    allocations: true
-                },
-                orderBy: {
-                    createdAt: "asc"
-                }
-            });
-
-            for (const advance of advances) {
-                if (remaining <= 0) break;
-
-                const alreadyApplied = advance.allocations.reduce(
-                    (sum, allocation) =>
-                        sum + Number(allocation.allocatedAmount),
-                    0
-                );
-
-                const available = this.money(
-                    Math.max(Number(advance.amount) - alreadyApplied, 0)
-                );
-
-                if (available <= 0) continue;
-
-                const allocation = Math.min(available, remaining);
-
-                await tx.transactionAllocation.create({
-                    data: {
-                        transactionId: advance.id,
-                        purchaseId: params.purchaseId,
-                        sourceType: "PURCHASE",
-                        allocatedAmount: allocation
-                    }
-                });
-
-                remaining = this.money(remaining - allocation);
-                appliedAmount = this.money(appliedAmount + allocation);
-            }
+            remaining = this.money(remaining - allocation);
+            appliedAmount = this.money(appliedAmount + allocation);
         }
 
         return {

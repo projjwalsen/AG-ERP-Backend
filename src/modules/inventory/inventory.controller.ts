@@ -183,10 +183,10 @@ export const getProductBatchWiseHistory = async (req: Request, res: Response, ne
                 res,
                 {
                     filename:
-                        `product_batch_history_${result.product.sku}`,
+                        `product_batch_history_${result.product.name}`,
 
                     title:
-                        `Product Batch-wise History - ${result.product.name} (${result.product.sku})`,
+                        `Product Batch-wise History - ${result.product.name}`,
 
                     sheetName:
                         "Batch History",

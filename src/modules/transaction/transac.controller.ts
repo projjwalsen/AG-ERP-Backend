@@ -219,6 +219,40 @@ export const getAgencyOutstanding = async (req: Request, res: Response, next: Ne
 }
 
 
+export const previewApplicableAdvances = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const actor = (req as any).user;
+        const {
+            agencyId,
+            branchId,
+            direction,
+            purchaseOrderId,
+            salesOrderId,
+            invoiceTotal,
+            applyAdvance
+        } = (req as any).query;
+
+        const preview = await TransactionService.previewApplicableAdvances(actor, {
+            agencyId,
+            branchId,
+            direction,
+            purchaseOrderId: purchaseOrderId || null,
+            salesOrderId: salesOrderId || null,
+            invoiceTotal: Number(invoiceTotal) || 0,
+            applyAdvance: applyAdvance === true || applyAdvance === "true"
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Applicable advances retrieved successfully",
+            data: preview
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+
 export const approveTransaction = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;

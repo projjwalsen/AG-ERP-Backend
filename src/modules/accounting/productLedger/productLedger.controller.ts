@@ -66,10 +66,10 @@ export const getProductLedgerDetail = async (
                 res,
                 {
                     filename:
-                        `product_movements_${detail.product.sku}`,
+                        `product_movements_${detail.product.name}`,
 
                     title:
-                        `Product Movements - ${detail.product.name} (${detail.product.sku})`,
+                        `Product Movements - ${detail.product.name}`,
 
                     sheetName:
                         detail.product.name,
@@ -179,7 +179,7 @@ export const getProductLedgerFullHistory = async (
  * Query Parameters:
  * - page: number (default: 1)
  * - limit: number (default: 20)
- * - search: string (search by product name or SKU)
+ * - search: string (search by product name)
  * - category: string (filter by category)
  * - isLowStock: boolean (filter low stock products)
  * 

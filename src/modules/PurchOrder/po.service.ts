@@ -1,4 +1,5 @@
 import {
+    OrderLineType,
     Prisma,
     ProductUnit,
     PurchaseOrderStatus
@@ -11,16 +12,31 @@ import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
 import { TransactionService } from "../transaction/transac.service";
+import { resolveAssetLedger } from "../accounting/asset-order";
+
+function orderLineUnit(unit: ProductUnit | undefined, label: string) {
+    if (!unit) return ProductUnit.NOS;
+    if (unit === ProductUnit.KG || unit === ProductUnit.LTR || unit === ProductUnit.NOS) {
+        return unit;
+    }
+    throw new ApiError(`Unit for ${label} must be KG, LTR, or NOS`, 400);
+}
 
 /* ============================================================
  * TYPES
  * ============================================================ */
 
 type PurchaseOrderItemPayload = {
-    productId: string;
+    productId?: string;
     quantity: number;
-    unit: ProductUnit;
+    unit?: ProductUnit;
     purchasePrice: number;
+    assetName?: string;
+    groupId?: string;
+    subGroupId?: string | null;
+    ledgerType?: string;
+    ledgerId?: string | null;
+    ledgerName?: string | null;
     gstPercent?: number;
 };
 
@@ -29,6 +45,8 @@ type CreatePurchaseOrderPayload = {
     branchId: string;
 
     remarks?: string;
+
+    orderType?: OrderLineType | string;
 
     items: PurchaseOrderItemPayload[];
 };
@@ -158,7 +176,10 @@ const includePurchaseOrderDetails = {
 
     items: {
         include: {
-            product: true
+            product: true,
+            ledger: true,
+            ledgerGroup: true,
+            ledgerSubGroup: true
         }
     },
 
@@ -514,11 +535,21 @@ export class PurchaseOrderService {
 
                 /* ---------------- ITEMS ---------------- */
 
+                const orderType =
+                    this.resolveOrderType(payload.orderType);
+
                 const items =
-                    await this.normalizeItems(
-                        tx,
-                        payload.items
-                    );
+                    orderType === OrderLineType.ASSET
+                        ? await this.normalizeAssetItems(
+                            tx,
+                            actor,
+                            payload.branchId,
+                            payload.items
+                        )
+                        : await this.normalizeItems(
+                            tx,
+                            payload.items
+                        );
 
 
                 /* ---------------- TOTAL ---------------- */
@@ -547,7 +578,7 @@ export class PurchaseOrderService {
 
                 /* ---------------- CREATE ---------------- */
 
-                return tx.purchaseOrder.create({
+                const created = await tx.purchaseOrder.create({
 
                     data: {
 
@@ -572,6 +603,8 @@ export class PurchaseOrderService {
                             payload.remarks?.trim() ||
                             null,
 
+                        orderType,
+
                         status:
                             PurchaseOrderStatus.PENDING,
 
@@ -586,8 +619,78 @@ export class PurchaseOrderService {
                     include:
                         includePurchaseOrderDetails
                 });
+
+                return tx.purchaseOrder.findUnique({
+                    where: { id: created.id },
+                    include: includePurchaseOrderDetails
+                });
             }
         );
+    }
+
+    private static resolveOrderType(value?: string) {
+        const orderType = String(value || OrderLineType.INVENTORY).trim().toUpperCase();
+        if (orderType === OrderLineType.ASSET) return OrderLineType.ASSET;
+        if (orderType === OrderLineType.INVENTORY || !value) return OrderLineType.INVENTORY;
+        throw new ApiError("Order type must be INVENTORY or ASSET", 400);
+    }
+
+    private static async normalizeAssetItems(
+        tx: Prisma.TransactionClient,
+        actor: any,
+        branchId: string,
+        items?: PurchaseOrderItemPayload[]
+    ) {
+        if (!items?.length) {
+            throw new ApiError("Purchase order items are required", 400);
+        }
+
+        const names = new Set<string>();
+        const prepared = [];
+        for (const [index, item] of items.entries()) {
+            const assetName = item.assetName?.trim();
+            if (!assetName) {
+                throw new ApiError(`Asset name is required for item ${index + 1}`, 400);
+            }
+            const key = assetName.toLowerCase();
+            if (names.has(key)) {
+                throw new ApiError(`Asset ${assetName} is already on this purchase order`, 400);
+            }
+            names.add(key);
+
+            const qty = quantity(item.quantity);
+            const price = money(item.purchasePrice);
+            if (qty <= 0) {
+                throw new ApiError(`Quantity must be greater than zero for ${assetName}`, 400);
+            }
+            if (price < 0) {
+                throw new ApiError(`Purchase price cannot be negative for ${assetName}`, 400);
+            }
+            const gstPercent = money(item.gstPercent || 0);
+            if (gstPercent < 0) {
+                throw new ApiError(`GST percent cannot be negative for ${assetName}`, 400);
+            }
+
+            const resolved = await resolveAssetLedger(tx, {
+                assetName,
+                groupId: item.groupId,
+                subGroupId: item.subGroupId,
+            }, actor.id, branchId);
+
+            prepared.push({
+                assetName,
+                ledgerGroupId: resolved.groupId,
+                ledgerSubGroupId: resolved.subGroupId,
+                ledgerCategory: resolved.ledgerType,
+                ledgerId: resolved.ledger.id,
+                quantity: qty,
+                unit: orderLineUnit(item.unit, assetName),
+                purchasePrice: price,
+                gstPercent,
+                totalAmount: money(qty * price),
+            });
+        }
+        return prepared;
     }
 
 
@@ -810,7 +913,12 @@ export class PurchaseOrderService {
             po.branchId
         );
 
-        return po;
+        const advanceSummary = await TransactionService.getOrderAdvanceSummary(po, "PO");
+
+        return {
+            ...po,
+            advanceSummary
+        };
     }
 
 
@@ -1079,28 +1187,39 @@ export class PurchaseOrderService {
 
             advanceSummary,
 
+            orderType: po.orderType,
+
+            subtotalAmount: Number(po.subtotalAmount),
+            cgstAmount: Number(po.cgstAmount),
+            sgstAmount: Number(po.sgstAmount),
+            igstAmount: Number(po.igstAmount),
+            grandTotal: Number(po.grandTotal),
+
             items:
                 po.items.map(item => ({
 
                     purchaseOrderItemId:
                         item.id,
 
+                    assetName:
+                        item.assetName,
+
+                    ledgerId:
+                        item.ledgerId,
+
                     productId:
                         item.productId,
 
                     productName:
-                        item.product.name,
-
-                    sku:
-                        item.product.sku,
+                        item.assetName || item.product?.name,
 
                     hsnNo:
-                        item.product.hsnNo,
+                        item.product?.hsnNo || null,
 
                     gstPercent:
                         Number(
                             item.gstPercent ||
-                            item.product.applicableGST ||
+                            item.product?.applicableGST ||
                             0
                         ),
 
@@ -1796,7 +1915,6 @@ export class PurchaseOrderService {
 
                         id: item.id,
                         productId: item.productId,
-                        sku: item.product.sku,
 
                         // ITEM
                         name:

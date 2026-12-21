@@ -40,7 +40,6 @@ type WastageLineInput = {
     productId?: string;
     isNewProduct?: boolean;
     newProductName?: string;
-    newProductSku?: string;
     quantity: number;
     unit?: ProductUnit;
 };
@@ -57,7 +56,6 @@ type ApproveDistillationInput = {
     outputDensity?: number;
     basePrice: number;
     outputUnit?: ProductUnit;
-    sku?: string;
     category?: string;
     wastages: WastageLineInput[];
     overheads?: OverheadLineInput[];
@@ -71,16 +69,16 @@ const distillationInclude = {
     branch: { select: { id: true, name: true, code: true } },
     createdBy: { select: { id: true, name: true } },
     approvedBy: { select: { id: true, name: true } },
-    outputProduct: { select: { id: true, name: true, sku: true, density: true, sellPricePerUnit: true, baseUnit: true } },
+    outputProduct: { select: { id: true, name: true, density: true, sellPricePerUnit: true, baseUnit: true } },
     inputs: {
         include: {
-            product: { select: { id: true, name: true, sku: true, density: true } },
+            product: { select: { id: true, name: true, density: true } },
             batch: { select: { id: true, batchNo: true, purchasePrice: true } },
         },
     },
     wastages: {
         include: {
-            product: { select: { id: true, name: true, sku: true } },
+            product: { select: { id: true, name: true } },
             batch: { select: { id: true, batchNo: true } },
         },
     },
@@ -176,15 +174,9 @@ export class DistillationService {
         }
 
         const name = line.newProductName!.trim();
-        const sku =
-            (line.newProductSku?.trim() ||
-                `WST-${Date.now()}-${Math.floor(Math.random() * 1000)}`).toUpperCase();
-        const existing = await tx.product.findUnique({ where: { sku } });
-        if (existing) throw new ApiError(`Wastage SKU already exists: ${sku}`, 400);
 
         const product = await tx.product.create({
             data: {
-                sku,
                 name,
                 category: "Wastage",
                 productType: ProductType.BOTH,
@@ -227,7 +219,7 @@ export class DistillationService {
                     batchId: batch.id,
                     isNewProduct: Boolean(line.isNewProduct),
                     newProductName: line.isNewProduct ? product.name : null,
-                    newProductSku: line.isNewProduct ? product.sku : null,
+                    newProductSku: null,
                     quantity: roundQty(Number(line.quantity)),
                     unit,
                 },
@@ -576,8 +568,8 @@ export class DistillationService {
                 throw new ApiError("Only awaiting-approval distillations can be approved", 400);
             }
 
-            const unit = input.outputUnit as ProductUnit;
-            const outputName = existing.outputProductName;
+            const unit = input.outputUnit || existing.outputUnit || ProductUnit.KG;
+            const outputName = (input.outputProductName?.trim() || existing.outputProductName || "").trim();
             const density =
                 input.outputDensity != null && Number(input.outputDensity) > 0
                     ? Number(input.outputDensity)
@@ -608,12 +600,11 @@ export class DistillationService {
                     throw new ApiError("Output product not found", 404);
                 }
             } else {
-                const sku = (input.sku?.trim() || `DST-${Date.now()}`).toUpperCase();
-                const existingSku = await tx.product.findUnique({ where: { sku } });
-                if (existingSku) throw new ApiError(`SKU already exists: ${sku}`, 400);
+                if (!outputName) {
+                    throw new ApiError("Output product name is required", 400);
+                }
                 const product = await tx.product.create({
                     data: {
-                        sku,
                         name: outputName,
                         category: input.category?.trim() || "Distilled",
                         productType: ProductType.MANUFACTURED,

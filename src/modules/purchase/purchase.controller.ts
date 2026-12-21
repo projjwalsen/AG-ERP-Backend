@@ -34,6 +34,8 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
 
             remarks,
             path,
+            purchaseOrderId,
+            applyAdvance,
 
             transport,
 
@@ -65,6 +67,8 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             tcsCategoryId,
             remarks,
             path,
+            purchaseOrderId,
+            applyAdvance,
             transport,
             items,
         });
@@ -175,6 +179,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             roundOffAmount,
             remarks,
             path,
+            applyAdvance,
             transport,
             items,
         } = req.body;
@@ -189,6 +194,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             roundOffAmount,
             remarks,
             path,
+            applyAdvance,
             transport,
             items,
         });

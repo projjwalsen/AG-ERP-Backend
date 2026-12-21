@@ -171,16 +171,19 @@ router.post(
  * @openapi
  * /api/transactions/advance:
  *   post:
- *     summary: Create Advance Payment or Advance Receipt against PO/SO
+ *     summary: Create Advance Payment or Advance Receipt
  *     description: |
- *       Creates a pending Advance transaction linked to an approved Purchase Order
- *       (OUTWARD / Advance Payment) or Sales Order (INWARD / Advance Receipt).
+ *       Creates a pending Advance Payment (OUTWARD) or Advance Receipt (INWARD).
+ *       A Purchase Order is optional on Advance Payment. An approved Sales Order
+ *       is required on Advance Receipt.
+ *
+ *       The server generates advanceRefNo as ADV-P-#####X for payment and
+ *       ADV-R-#####X for receipt, and writes remarks from that reference.
+ *       referenceNo remains the cheque or DD number.
  *
  *       Settlement type for Advance can only be:
  *       - LUMPSUM (Direct)
  *       - THIRD_PARTY
- *
- *       Transaction numbers are auto-generated as APAY-YYYY-###### or ARCPT-YYYY-######.
  *     tags:
  *       - Transactions
  *     security:
@@ -216,7 +219,8 @@ router.post(
  *                 type: string
  *               purchaseOrderId:
  *                 type: string
- *                 description: Required for Advance Payment (OUTWARD)
+ *                 nullable: true
+ *                 description: Optional approved Purchase Order for Advance Payment (OUTWARD)
  *               salesOrderId:
  *                 type: string
  *                 description: Required for Advance Receipt (INWARD)
@@ -245,6 +249,12 @@ router.post(
     "/advance",
     checkPermission("TRANSACTION:WRITE"),
     TransactionController.createAdvanceTransaction
+);
+
+router.get(
+    "/advances/applicable",
+    checkPermission("TRANSACTION:VIEW"),
+    TransactionController.previewApplicableAdvances
 );
 
 

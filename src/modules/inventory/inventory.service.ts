@@ -641,7 +641,6 @@ export class InventoryService {
                     select: {
                         id: true,
                         name: true,
-                        sku: true,
                         baseUnit: true,
                         minimumStockKG: true,
                         density: true
@@ -706,14 +705,6 @@ export class InventoryService {
                         {
                             product: {
                                 name: {
-                                    contains: query.search,
-                                    mode: "insensitive" as const
-                                }
-                            }
-                        },
-                        {
-                            product: {
-                                sku: {
                                     contains: query.search,
                                     mode: "insensitive" as const
                                 }
@@ -805,12 +796,6 @@ export class InventoryService {
                             contains: query.search,
                             mode: "insensitive"
                         }
-                    },
-                    {
-                        sku: {
-                            contains: query.search,
-                            mode: "insensitive"
-                        }
                     }
                 ]
             })
@@ -873,7 +858,6 @@ export class InventoryService {
                 return {
                     productId: product.id,
                     name: product.name,
-                    sku: product.sku,
                     baseUnit: product.baseUnit,
                     density: product.density,
 
@@ -971,7 +955,6 @@ export class InventoryService {
             product: {
                 id: product.id,
                 name: product.name,
-                sku: product.sku,
                 baseUnit: product.baseUnit,
                 density: product.density,
                 hsnNo: product.hsnNo,

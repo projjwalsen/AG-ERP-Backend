@@ -22,11 +22,10 @@ async function main() {
             where: { id: existing.id },
             data: { usageType: ProductUsage.WASTAGE, isActive: true }
         });
-        console.log(`Product already existed, set to wastage: ${updated.name} ${updated.sku}`);
+        console.log(`Product already existed, set to wastage: ${updated.name}`);
     } else {
         const product = await ProductService.createProduct(actor, {
             name: "Wastage 1",
-            sku: "WASTAGE-1",
             category: "Wastage",
             productType: ProductType.BOTH,
             usageType: ProductUsage.WASTAGE,
@@ -34,7 +33,7 @@ async function main() {
             operationalUnit: ProductUnit.KG,
             sellPricePerUnit: 0
         });
-        console.log(`Product: ${product.name} ${product.sku} ${product.usageType}`);
+        console.log(`Product: ${product.name} ${product.usageType}`);
     }
 }
 
