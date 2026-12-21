@@ -69,6 +69,8 @@ const roundQty = (value: number) => Number(value.toFixed(3));
 
 const distillationInclude = {
     branch: { select: { id: true, name: true, code: true } },
+    createdBy: { select: { id: true, name: true } },
+    approvedBy: { select: { id: true, name: true } },
     outputProduct: { select: { id: true, name: true, sku: true, density: true, sellPricePerUnit: true, baseUnit: true } },
     inputs: {
         include: {

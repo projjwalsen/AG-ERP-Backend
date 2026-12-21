@@ -863,6 +863,45 @@ export class JournalService {
      * parent, is an EXPENSES group and is not an indirect-expense heading.
      * Both primary groups and subheads are included.
      */
+    /**
+     * Direct Expenses is the main group. Each named ledger is a subgroup
+     * under it, with its own ledger, plus a category the distillation
+     * overhead list can select.
+     */
+    static async createDirectExpenseLedger(actor: any, name: string) {
+        const ledgerName = name?.trim();
+        if (!ledgerName) throw new ApiError("Ledger name is required.", 400);
+
+        const parent = await this.createJournalHead(actor, {
+            name: "Direct Expenses",
+            headType: "PARENT",
+            groupType: "EXPENSES",
+            groupCode: "DIRECT_EXPENSE"
+        });
+
+        const subhead = await this.createJournalHead(actor, {
+            name: ledgerName,
+            headType: "SUBHEAD",
+            parentId: parent.id,
+            groupCode: "DIRECT_EXPENSE"
+        });
+
+        const existing = await prisma.journalCategory.findFirst({
+            where: {
+                journalHeadId: subhead.id,
+                name: { equals: ledgerName, mode: "insensitive" }
+            },
+            include: { journalHead: { include: { parent: true } } }
+        });
+        if (existing) return existing;
+
+        return this.createJournalCategory(actor, {
+            name: ledgerName,
+            journalHeadId: subhead.id,
+            isActive: true
+        });
+    }
+
     static async listDirectExpenseCategories() {
         const heads = await prisma.journalHead.findMany({
             where: { isActive: true },

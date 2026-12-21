@@ -56,7 +56,7 @@ async function main() {
             });
             console.log(`✅ Created new ProductLedger: ${ledger.id}\n`);
         } else {
-            console.log(`✅ Using existing ProductLedger: ${ledger.id}\n`);
+            console.log(`✅ Using Scrap ProductLedger: ${ledger.id}\n`);
         }
 
         // Step 3: Delete existing entries (for clean backfill)

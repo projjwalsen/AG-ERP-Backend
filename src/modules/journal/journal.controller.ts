@@ -81,6 +81,26 @@ export const listJournalCategories = async (
     }
 };
 
+export const createDirectExpenseLedger = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const category = await JournalService.createDirectExpenseLedger(
+            (req as any).user,
+            req.body?.name
+        );
+        return res.status(201).json({
+            success: true,
+            message: "Direct expense ledger created.",
+            data: { category }
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export const listDirectExpenseCategories = async (
     _req: Request,
     res: Response,
