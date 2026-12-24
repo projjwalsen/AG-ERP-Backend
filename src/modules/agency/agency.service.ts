@@ -3,7 +3,8 @@ import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { getGSTStateCode, isValidIndianMobileNumber, isValidIndianPincode } from "../../core/utils/loc.utils";
 import { LedgerService } from "../accounting/ledger/ledger.service";
-import { lookupAgencyGstin } from "../gst/ewaybill.client";
+// Temporarily disabled e-Way Bill GSTIN verification.
+// import { lookupAgencyGstin } from "../gst/ewaybill.client";
 import { emptyGstMetadata, type AgencyGstMetadata } from "../gst/gstin-details";
 import { resolveAgencyCreditTerms } from "./agency-credit";
 
@@ -167,9 +168,11 @@ export class AgencyService {
             throw new ApiError("Invalid mobile number format", 400);
         }
 
-        const gstMetadata = normalizeGstin
-            ? await lookupAgencyGstin(normalizeGstin)
-            : emptyGstMetadata();
+        // Temporarily disabled e-Way Bill GSTIN verification during agency creation.
+        // const gstMetadata = normalizeGstin
+        //     ? await lookupAgencyGstin(normalizeGstin)
+        //     : emptyGstMetadata();
+        const gstMetadata = emptyGstMetadata();
 
         const agency = await prisma.$transaction(async (tx) => {
             const createdAgency = await tx.agency.create({
@@ -581,9 +584,14 @@ export class AgencyService {
         }
 
         if (gstinWasSubmitted && normalizeGstin) {
+            // Temporarily disabled e-Way Bill GSTIN verification during agency update.
+            // gstWrite = {
+            //     gstin: normalizeGstin,
+            //     ...(await lookupAgencyGstin(normalizeGstin)),
+            // };
             gstWrite = {
                 gstin: normalizeGstin,
-                ...(await lookupAgencyGstin(normalizeGstin)),
+                ...emptyGstMetadata(),
             };
         }
 
