@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import { VoucherType } from "@prisma/client";
 import { PurchaseService } from "./purchase.service";
+import { purchaseExportColumns } from "../exports/purchase.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 export const createPurchase = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -87,7 +90,12 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
 export const getAllPurchases = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;
-        const { page, limit, branchId, status, voucherType, search, path } = (req as any).query;
+        const { page, limit, branchId, status, voucherType, search, path, fromDate, toDate } = (req as any).query;
+        const isExport = isExportQuery(req.query.export);
+        const dateRange = parseISTDateRange(
+            fromDate ? String(fromDate) : undefined,
+            toDate ? String(toDate) : undefined
+        );
 
         const purchases = await PurchaseService.getAllPurchases(actor, { 
             page: Number(page) || 1,
@@ -96,8 +104,23 @@ export const getAllPurchases = async (req: Request, res: Response, next: NextFun
             status,
             voucherType: voucherType as VoucherType,
             search,
-            path
+            path,
+            ...dateRange,
+            export: isExport
         });
+
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `purchases_${Date.now()}`,
+                title: "PURCHASE REGISTER",
+                sheetName: "Purchase Register",
+                columns: purchaseExportColumns,
+                data: purchases.data,
+                totalLabelColumn: 1,
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined,
+                filters: { Search: search, Status: status, "Voucher Type": voucherType, Branch: branchId }
+            });
+        }
 
         return res.status(200).json({
             success: true,

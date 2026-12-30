@@ -43,6 +43,20 @@ import {
 type DbClient = any;
 type TaxKind = "CGST" | "SGST" | "IGST";
 
+const istCalendarDay = (value: Date) =>
+    new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).format(value);
+
+const istStartOfDay = (value: Date) =>
+    new Date(`${istCalendarDay(value)}T00:00:00.000+05:30`);
+
+const istEndOfDay = (value: Date) =>
+    new Date(`${istCalendarDay(value)}T23:59:59.999+05:30`);
+
 type LedgerMasterPayload = {
     name: string;
     code?: string;
@@ -1417,6 +1431,8 @@ export class LedgerService {
         startDate?: Date,
         endDate?: Date
     ) {
+        if (startDate) startDate = istStartOfDay(startDate);
+        if (endDate) endDate = istEndOfDay(endDate);
         const label = category === "CASH" ? "Cash" : "Bank";
         const ledgerGroups = await prisma.ledgerGroup.findMany({
             select: { id: true, code: true, name: true, parentId: true }
@@ -1863,6 +1879,15 @@ export class LedgerService {
             }
         }
 
+        const startDay = startDate ? istCalendarDay(startDate) : null;
+        const endDay = endDate ? istCalendarDay(endDate) : null;
+        const inBookPeriod = (value: Date) => {
+            const day = istCalendarDay(value);
+            if (startDay && day < startDay) return false;
+            if (endDay && day > endDay) return false;
+            return true;
+        };
+
         const voucherDateFilter = startDate || endDate
             ? {
                 ...(startDate && { gte: startDate }),
@@ -1977,6 +2002,7 @@ export class LedgerService {
         };
 
         for (const voucher of vouchers) {
+            if (!inBookPeriod(voucher.voucherDate)) continue;
             const displayLines = voucher.entries.filter(entry =>
                 fundIds.has(entry.ledgerId) &&
                 isEligibleBookEntry(entry.ledgerId, voucher.voucherType, voucher.journals)
@@ -2042,6 +2068,7 @@ export class LedgerService {
         }
 
         for (const journal of legacyJournals) {
+            if (!inBookPeriod(journal.journalDate)) continue;
             const inward = getJournalDirection(journal) === JournalDirection.INWARD;
             const amount = money(journal.amount);
 
@@ -2119,7 +2146,10 @@ export class LedgerService {
             const opening = money(
                 groupLedgers.reduce((sum, l) => sum + (openingByLedger.get(l.id) || 0), 0)
             );
-            const rows = groupLedgers.flatMap(l => buckets.get(l.id) || []);
+            const rows = groupLedgers.flatMap(l => buckets.get(l.id) || []).filter(movement => {
+                const raw = movement.row.transactionDate;
+                return raw ? inBookPeriod(new Date(raw)) : true;
+            });
             rows.sort((a, b) => a.sortAt - b.sortAt || a.voucherNo.localeCompare(b.voucherNo));
             let balance = opening;
             const voucherRows = rows.map((movement, index) => {
@@ -2330,6 +2360,10 @@ export class LedgerService {
                     );
                 }
 
+                if (startDate && endDate && startDate > endDate) {
+                    throw new ApiError("startDate cannot be after endDate", 400);
+                }
+
         const branch =
             await prisma.branch.findUnique({
                 where: {
@@ -2351,9 +2385,11 @@ export class LedgerService {
         if (fundCategory === "CASH" || fundCategory === "BANK") {
             let bookStartDate = startDate;
             let bookEndDate = endDate;
-            if (!bookStartDate && !bookEndDate) {
+            if (!bookStartDate) {
                 bookStartDate = parseDate("2025-04-01", "startDate");
                 bookStartDate.setHours(0, 0, 0, 0);
+            }
+            if (!bookEndDate) {
                 bookEndDate = parseDate("2026-03-31", "endDate");
                 bookEndDate.setHours(23, 59, 59, 999);
             }

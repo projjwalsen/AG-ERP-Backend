@@ -61,6 +61,9 @@ type ListPurchaseOrderQuery = {
     status?: PurchaseOrderStatus;
 
     search?: string;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 type CreatePurchaseFromOrderPayload = {
@@ -405,6 +408,13 @@ export class PurchaseOrderService {
                 if (price < 0) {
                     throw new ApiError(
                         `Purchase price cannot be negative for item ${index + 1}`,
+                        400
+                    );
+                }
+
+                if (gstPercent < 0) {
+                    throw new ApiError(
+                        `GST % cannot be negative for item ${index + 1}`,
                         400
                     );
                 }
@@ -961,6 +971,9 @@ export class PurchaseOrderService {
         const skip =
             (page - 1) * limit;
 
+        const isExport =
+            Boolean(query.export);
+
 
         const where:
             Prisma.PurchaseOrderWhereInput = {
@@ -973,6 +986,12 @@ export class PurchaseOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...((query.fromDate || query.toDate) && {
+                poDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
 
             ...(query.search && {
@@ -1033,8 +1052,7 @@ export class PurchaseOrderService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.purchaseOrder.count({

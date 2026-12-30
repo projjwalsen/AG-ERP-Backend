@@ -165,7 +165,7 @@ export class AgencyService {
         }
 
         if (!isValidIndianMobileNumber(payload.mobileNumber)) {
-            throw new ApiError("Invalid mobile number format", 400);
+            throw new ApiError("Mobile number must be 10 digits", 400);
         }
 
         // Temporarily disabled e-Way Bill GSTIN verification during agency creation.
@@ -327,6 +327,7 @@ export class AgencyService {
                     isTdsApplicable: true,
                     isTcsApplicable: true,
                     isActive: true,
+                    createdAt: true,
                     branches: {
                         select: {
                             id: true,
@@ -581,6 +582,13 @@ export class AgencyService {
             : payload.panNo.trim().toUpperCase() || null;
         if (panNo && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)) {
             throw new ApiError("Invalid PAN format", 400);
+        }
+
+        if (
+            payload.mobileNumber !== undefined &&
+            !isValidIndianMobileNumber(payload.mobileNumber)
+        ) {
+            throw new ApiError("Mobile number must be 10 digits", 400);
         }
 
         if (gstinWasSubmitted && normalizeGstin) {

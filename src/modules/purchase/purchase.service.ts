@@ -767,6 +767,9 @@ export class PurchaseService {
             voucherType?: VoucherType;
             path?: string;
             search?: string;
+            fromDate?: Date;
+            toDate?: Date;
+            export?: boolean;
         }
     ) {
         if(!actor?.id){
@@ -777,6 +780,7 @@ export class PurchaseService {
         const limit = query?.limit || 10;
 
         const skip = (page - 1) * limit;
+        const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
 
@@ -789,6 +793,12 @@ export class PurchaseService {
             }),
             ...(query?.voucherType && {
                 voucherType: query.voucherType
+            }),
+            ...((query?.fromDate || query?.toDate) && {
+                invoiceDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
             ...(query?.path && {
                 path: {
@@ -830,7 +840,14 @@ export class PurchaseService {
                         select: {
                             id: true,
                             name: true,
-                            type: true
+                            type: true,
+                            gstin: true,
+                            panNo: true,
+                            addressLine1: true,
+                            addressLine2: true,
+                            city: true,
+                            state: true,
+                            pinCode: true
                         }
                     },
 
@@ -838,7 +855,12 @@ export class PurchaseService {
                         select: {
                             id: true,
                             name: true,
-                            code: true
+                            code: true,
+                            addressLine1: true,
+                            addressLine2: true,
+                            city: true,
+                            state: true,
+                            pinCode: true
                         }
                     },
                     createdBy: {
@@ -867,13 +889,19 @@ export class PurchaseService {
                                 }
                             },
                         }
-                    }
+                    },
+                    purchaseOrder: {
+                        select: {
+                            id: true,
+                            poNo: true
+                        }
+                    },
+                    transport: true
                 },
                 orderBy: {
                     createdAt: "desc"
                 },
-                skip,
-                take: limit
+                ...(isExport ? {} : { skip, take: limit })
             }),
 
             prisma.purchase.count({

@@ -92,6 +92,9 @@ type ListNoteQuery = {
     sourceType?: DebitCreditNoteSourceType;
     type?: DebitCreditNoteType;
     status?: DebitCreditNoteStatus;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 /* ============================================================
@@ -1758,6 +1761,9 @@ export class DebitCreditNoteService {
         const skip =
             (page - 1) * limit;
 
+        const isExport =
+            Boolean(query.export);
+
         if (
             query.type &&
             !Object.values(
@@ -1888,6 +1894,13 @@ export class DebitCreditNoteService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+
+            ...((query.fromDate || query.toDate) && {
+                noteDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             })
         };
 
@@ -1927,8 +1940,7 @@ export class DebitCreditNoteService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.debitCreditNote.count({

@@ -5,6 +5,9 @@ import {
 } from "express";
 
 import { JournalService } from "./journal.service";
+import { journalExportColumns } from "../exports/journal.export";
+import { exportModuleList, formatExportPeriod, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 export const createJournalCategory = async (
     req: Request,
@@ -576,6 +579,12 @@ export const listJournals = async (
                 req.query.limit as string
             ) || 20;
 
+        const isExport = isExportQuery(req.query.export);
+        const dateRange = parseISTDateRange(
+            fromDate ? String(fromDate) : undefined,
+            toDate ? String(toDate) : undefined
+        );
+
         const result =
             await JournalService.listJournals({
 
@@ -595,17 +604,32 @@ export const listJournals = async (
 
                 categoryId: categoryId as string,
 
-                fromDate:
-                    fromDate
-                        ? new Date(fromDate as string)
-                        : undefined,
+                ...dateRange,
 
-                toDate:
-                    toDate
-                        ? new Date(toDate as string)
-                        : undefined
+                export: isExport
 
             });
+
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `journals_${Date.now()}`,
+                title: "JOURNAL ENTRIES",
+                sheetName: "Journals",
+                columns: journalExportColumns,
+                data: result.data,
+                period: formatExportPeriod(fromDate as string, toDate as string),
+                filters: {
+                    Search: search,
+                    Status: status,
+                    Branch: branchId,
+                    "Journal Head": journalHeadId,
+                    Agency: agencyId,
+                    Category: categoryId,
+                    "From Date": fromDate,
+                    "To Date": toDate
+                }
+            });
+        }
 
         return res.status(200).json({
             success: true,

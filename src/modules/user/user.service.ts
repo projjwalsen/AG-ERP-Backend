@@ -2,6 +2,7 @@ import { BranchAccessType, UserStatus } from "@prisma/client";
 import { prisma } from "../../config/db";
 import bcrypt from "bcryptjs";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { isValidTenDigitPhone } from "../../core/utils/loc.utils";
 
 export class UserService {
   static async createUser(
@@ -25,6 +26,10 @@ export class UserService {
 
     if (payload.password.length < 6) {
       throw new ApiError("Password must be at least 6 characters long", 400);
+    }
+
+    if (!isValidTenDigitPhone(payload.phone)) {
+      throw new ApiError("Phone number must be 10 digits", 400);
     }
 
     const normalizedEmail = payload.email.trim().toLowerCase();
@@ -161,6 +166,10 @@ export class UserService {
       if (!branch) {
         throw new ApiError("Invalid branch ID provided", 400);
       }
+    }
+
+    if (payload.phone !== undefined && !isValidTenDigitPhone(payload.phone)) {
+      throw new ApiError("Phone number must be 10 digits", 400);
     }
 
     if (payload.email) {

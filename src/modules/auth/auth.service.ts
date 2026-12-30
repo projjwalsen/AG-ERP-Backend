@@ -3,6 +3,7 @@ import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { BranchAccessType, UserStatus } from "@prisma/client";
 import { generateToken } from "../../core/utils/jwt.util";
+import { isValidTenDigitPhone } from "../../core/utils/loc.utils";
 
 export type SignupPayload = {
   name: string;
@@ -35,6 +36,10 @@ export class AuthService {
 
     if (payload.password.length < 6) {
       throw new ApiError("Password must be at least 6 characters long", 400);
+    }
+
+    if (!isValidTenDigitPhone(payload.phone)) {
+      throw new ApiError("Phone number must be 10 digits", 400);
     }
 
     const existingUser = await prisma.user.findUnique({

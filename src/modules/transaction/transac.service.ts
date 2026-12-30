@@ -1895,6 +1895,9 @@ export class TransactionService {
             search?: string;
             export?: boolean;
             suspenseAccount?: boolean;
+            paymentMode?: string;
+            fromDate?: string;
+            toDate?: string;
         }
     ) {
         if (!actor?.id) {
@@ -1939,6 +1942,17 @@ export class TransactionService {
                 throw new ApiError("Suspense account filter must be a boolean", 400);
             }
             where.suspenseAccount = query.suspenseAccount;
+        }
+
+        if (query?.paymentMode) {
+            where.paymentMode = query.paymentMode;
+        }
+
+        if (query?.fromDate || query?.toDate) {
+            where.createdAt = {
+                ...(query.fromDate ? { gte: new Date(`${query.fromDate}T00:00:00.000+05:30`) } : {}),
+                ...(query.toDate ? { lte: new Date(`${query.toDate}T23:59:59.999+05:30`) } : {})
+            };
         }
 
         const search = query?.search?.trim();

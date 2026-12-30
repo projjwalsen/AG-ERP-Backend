@@ -28,6 +28,14 @@ type UpdateProductPayload = Partial<CreateProductPayload>;
 
 const HSN_REGEX = /^(\d{4}|\d{6}|\d{8})$/;
 
+const assertApplicableGst = (value: unknown) => {
+    if (value === undefined || value === null || value === "") return;
+    const gst = Number(value);
+    if (!Number.isFinite(gst) || gst < 0) {
+        throw new ApiError("GST % cannot be negative", 400);
+    }
+};
+
 export class ProductService {
 
     static async createProduct(
@@ -95,6 +103,7 @@ export class ProductService {
                 400
             );
         }
+        assertApplicableGst(payload.applicableGST);
         /**
          * Delta --> Preview LTR
          */
@@ -407,6 +416,7 @@ export class ProductService {
                 400
             );
         }
+        assertApplicableGst(payload.applicableGST);
 
         const finalSellPrice =
             normalizedPrice ??

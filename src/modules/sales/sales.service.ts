@@ -1343,6 +1343,9 @@ export class SalesService {
             status?: "PENDING"| "APPROVED" | "REJECTED";
             branchId?: string;
             search?: string;
+            fromDate?: Date;
+            toDate?: Date;
+            export?: boolean;
         }
     ){
         if(!actor?.id){
@@ -1352,6 +1355,7 @@ export class SalesService {
         const page = query?.page || 1;
         const limit = query?.limit || 10;
         const skip = (page - 1) * limit;
+        const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
 
@@ -1362,6 +1366,12 @@ export class SalesService {
             ...(
                 query?.branchId && { branchId: query.branchId }
             ),
+            ...((query?.fromDate || query?.toDate) && {
+                invoiceDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
+            }),
             ...(
                 search && {
                     OR: [
@@ -1403,8 +1413,7 @@ export class SalesService {
                 orderBy: {
                     createdAt: "desc"
                 },
-                skip,
-                take: limit
+                ...(isExport ? {} : { skip, take: limit })
             }),
             prisma.sale.count({
                 where

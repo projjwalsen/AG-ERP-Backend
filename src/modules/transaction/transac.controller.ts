@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { TransactionService } from './transac.service';
-import { ExcelService } from '../../core/utils/export.service';
 import { transactionColumns } from '../exports/transaction.export';
+import { exportModuleList, formatExportPeriod, isExportQuery } from '../exports/export-meta';
 
 
 export const createTransaction = async (req: Request, res: Response, next: NextFunction) => {
@@ -131,8 +131,11 @@ export const getAllTransactions = async (req: Request, res: Response, next: Next
             settlementType,
             search,
             suspenseAccount,
+            paymentMode,
+            fromDate,
+            toDate,
         } = (req as any).query;
-        const isExport = (req.query.export as string) === "true" || false;
+        const isExport = isExportQuery(req.query.export);
 
         const transactions = await TransactionService.getAllTransactions(actor, {
             page: Number(page) || 1,
@@ -144,25 +147,32 @@ export const getAllTransactions = async (req: Request, res: Response, next: Next
             settlementType,
             search,
             suspenseAccount,
+            paymentMode,
+            fromDate,
+            toDate,
             export: isExport
         });
 
         if (isExport) {
-
-            return ExcelService.export(
-                res,
-                {
-                    filename: `transactions_${Date.now()}`,
-
-                    title: "TRANSACTIONS",
-
-                    sheetName: "Transactions",
-
-                    columns: transactionColumns,
-
-                    data: transactions.data
+            return exportModuleList(res, {
+                filename: `transactions_${Date.now()}`,
+                title: "TRANSACTIONS",
+                sheetName: "Transactions",
+                columns: transactionColumns,
+                data: transactions.data,
+                period: formatExportPeriod(fromDate, toDate),
+                filters: {
+                    Search: search,
+                    Status: status,
+                    Direction: direction,
+                    "Settlement Type": settlementType,
+                    "Payment Mode": paymentMode,
+                    Branch: branchId,
+                    Agency: agencyId,
+                    "From Date": fromDate,
+                    "To Date": toDate
                 }
-            );
+            });
         }
 
         return res.status(200).json({

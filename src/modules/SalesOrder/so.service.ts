@@ -60,6 +60,9 @@ type ListSalesOrderQuery = {
     status?: SalesOrderStatus;
 
     search?: string;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 /* ============================================================
@@ -361,6 +364,13 @@ export class SalesOrderService {
                 if (price < 0) {
                     throw new ApiError(
                         `Selling price cannot be negative for item ${index + 1}`,
+                        400
+                    );
+                }
+
+                if (gstPercent < 0) {
+                    throw new ApiError(
+                        `GST % cannot be negative for item ${index + 1}`,
                         400
                     );
                 }
@@ -917,6 +927,9 @@ export class SalesOrderService {
         const skip =
             (page - 1) * limit;
 
+        const isExport =
+            Boolean(query.export);
+
 
         const where:
             Prisma.SalesOrderWhereInput = {
@@ -929,6 +942,12 @@ export class SalesOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...((query.fromDate || query.toDate) && {
+                soDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
 
             ...(query.search && {
@@ -989,8 +1008,7 @@ export class SalesOrderService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.salesOrder.count({

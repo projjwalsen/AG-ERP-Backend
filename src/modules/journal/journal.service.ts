@@ -1758,6 +1758,7 @@ export class JournalService {
             categoryId?: string;
             fromDate?: Date;
             toDate?: Date;
+            export?: boolean;
         }
     ) {
 
@@ -1771,7 +1772,8 @@ export class JournalService {
             agencyId,
             categoryId,
             fromDate,
-            toDate
+            toDate,
+            export: isExport
         } = params;
 
         const where: any = {
@@ -1886,68 +1888,85 @@ export class JournalService {
                 where
             }),
 
-            prisma.journal.findMany({
-                where,
-                skip:
-                    (page - 1) * limit,
-                take:
-                    limit,
-                orderBy: {
-                    journalDate: "desc"
-                },
-
-                include: {
-                    branch: {
-                        select: {
-                            id: true,
-                            code: true,
-                            name: true
-                        }
+            prisma.journal.findMany((isExport
+                ? {
+                    where,
+                    orderBy: {
+                        journalDate: "desc"
                     },
-
-                    agency: true,
-
-                    category: true,
-
-                    tdsCategory: {
-                        select: { id: true, name: true }
-                    },
-
-                    tcsCategory: {
-                        select: { id: true, name: true }
-                    },
-
-                    journalHead: {
-                        include: {
-                            ledger: true,
-                            parent: true,
-                            children: true
-                        }
-                    },
-
-                    voucher: {
-                        select: {
-                            id: true,
-                            voucherNo: true,
-                            voucherType: true
-                        }
-                    },
-
-                    createdBy: {
-                        select: {
-                            id: true,
-                            name: true
-                        }
-                    },
-
-                    approvedBy: {
-                        select: {
-                            id: true,
-                            name: true
-                        }
+                    select: {
+                        voucherNo: true,
+                        amount: true,
+                        direction: true,
+                        cgstAmount: true,
+                        sgstAmount: true,
+                        igstAmount: true,
+                        paymentMode: true,
+                        paymentThrough: true,
+                        remarks: true,
+                        journalDate: true,
+                        status: true,
+                        createdAt: true,
+                        categoryPath: true,
+                        branch: { select: { name: true } },
+                        agency: { select: { name: true } },
+                        category: { select: { name: true } },
+                        journalHead: { select: { name: true } },
+                        voucher: { select: { voucherNo: true } },
+                        createdBy: { select: { name: true } }
                     }
                 }
-            })
+                : {
+                    where,
+                    skip: (page - 1) * limit,
+                    take: limit,
+                    orderBy: {
+                        journalDate: "desc"
+                    },
+                    include: {
+                        branch: {
+                            select: {
+                                id: true,
+                                code: true,
+                                name: true
+                            }
+                        },
+                        agency: true,
+                        category: true,
+                        tdsCategory: {
+                            select: { id: true, name: true }
+                        },
+                        tcsCategory: {
+                            select: { id: true, name: true }
+                        },
+                        journalHead: {
+                            include: {
+                                ledger: true,
+                                parent: true,
+                                children: true
+                            }
+                        },
+                        voucher: {
+                            select: {
+                                id: true,
+                                voucherNo: true,
+                                voucherType: true
+                            }
+                        },
+                        createdBy: {
+                            select: {
+                                id: true,
+                                name: true
+                            }
+                        },
+                        approvedBy: {
+                            select: {
+                                id: true,
+                                name: true
+                            }
+                        }
+                    }
+                }) as any)
         ]);
 
         return {

@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import { SalesService } from "./sales.service";
+import { salesExportColumns } from "../exports/sales.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 export const createSale = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -102,15 +105,35 @@ export const getAllSales = async (req: Request, res: Response, next: NextFunctio
     try {
         const actor = (req as any).user;
 
-        const { page, limit, branchId, status, search } = (req as any).query;
+        const { page, limit, branchId, status, search, fromDate, toDate } = (req as any).query;
+        const isExport = isExportQuery(req.query.export);
+        const dateRange = parseISTDateRange(
+            fromDate ? String(fromDate) : undefined,
+            toDate ? String(toDate) : undefined
+        );
 
         const sales = await SalesService.getAllSales(actor, { 
             page: Number(page) || 1,
             limit: Number(limit) || 10,
             branchId,
             status,
-            search
+            search,
+            ...dateRange,
+            export: isExport
         });
+
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `sales_${Date.now()}`,
+                title: "SALES REGISTER",
+                sheetName: "Sales Register",
+                columns: salesExportColumns,
+                data: sales.data,
+                totalLabelColumn: 1,
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined,
+                filters: { Search: search, Status: status, Branch: branchId }
+            });
+        }
 
         return res.status(200).json({
             success: true,

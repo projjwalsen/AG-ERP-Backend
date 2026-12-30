@@ -9,6 +9,9 @@ import {
     PurchaseOrderStatus
 } from "@prisma/client";
 import { PurchaseOrderService } from "./po.service";
+import { purchaseOrderExportColumns } from "../exports/purchase-order.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 
 
@@ -127,6 +130,9 @@ export const listPurchaseOrders = async (
 ) => {
 
     try {
+        const fromDate = req.query.fromDate ? String(req.query.fromDate) : undefined;
+        const toDate = req.query.toDate ? String(req.query.toDate) : undefined;
+        const dateRange = parseISTDateRange(fromDate, toDate);
 
         const purchaseOrders =
             await PurchaseOrderService
@@ -168,9 +174,30 @@ export const listPurchaseOrders = async (
                                 ? String(
                                     req.query.search
                                 )
-                                : undefined
+                                : undefined,
+
+                        ...dateRange,
+                        export:
+                            isExportQuery(req.query.export)
                     }
                 );
+
+        if (isExportQuery(req.query.export)) {
+            return exportModuleList(res, {
+                filename: `purchase_orders_${Date.now()}`,
+                title: "PURCHASE ORDERS",
+                sheetName: "Purchase Orders",
+                columns: purchaseOrderExportColumns,
+                data: purchaseOrders.data,
+                filters: {
+                    Search: req.query.search,
+                    Status: req.query.status,
+                    Branch: req.query.branchId,
+                    Agency: req.query.agencyId
+                },
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined
+            });
+        }
 
         return res.status(200).json({
             success: true,
