@@ -110,8 +110,10 @@ export function buildPurchaseNarration(
             purchasePrice:
                 unknown;
 
-            product:
-                NarrationProduct;
+            product?:
+                NarrationProduct | null;
+
+            assetName?: string | null;
 
         }[];
     }
@@ -123,14 +125,17 @@ export function buildPurchaseNarration(
 
                 const productName =
                     item.product
-                        .name
+                        ?.name
                         ?.trim()
                         .toUpperCase() ||
+                    item.assetName
+                        ?.trim()
+                        ?.toUpperCase() ||
                     "UNKNOWN PRODUCT";
 
 
                 const hsn =
-                    item.product.hsnNo
+                    item.product?.hsnNo
                         ?.trim();
 
                 const quantity =
@@ -220,8 +225,10 @@ export function buildSaleNarration(
             sellingPrice:
                 unknown;
 
-            product:
-                NarrationProduct;
+            product?:
+                NarrationProduct | null;
+
+            assetName?: string | null;
 
         }[];
     }
@@ -233,14 +240,17 @@ export function buildSaleNarration(
 
                 const productName =
                     item.product
-                        .name
+                        ?.name
                         ?.trim()
                         .toUpperCase() ||
+                    item.assetName
+                        ?.trim()
+                        ?.toUpperCase() ||
                     "UNKNOWN PRODUCT";
 
 
                 const hsn =
-                    item.product.hsnNo
+                    item.product?.hsnNo
                         ?.trim();
 
                 const quantity =

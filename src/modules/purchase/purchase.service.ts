@@ -216,16 +216,27 @@ export class PurchaseService {
             throw new ApiError("Missing required purchase fields", 400);
         }
 
-        if(!isRcmPurchase && (!payload?.items || payload?.items.length === 0)){
+        if(!payload?.items || payload?.items.length === 0){
             throw new ApiError("Purchase items are required", 400);
         }
-        if(isRcmPurchase && payload?.items?.length){
-            throw new ApiError("RCM Purchase cannot contain inventory items", 400);
+        if (isRcmPurchase) {
+            payload.items = payload.items.map((item, index) => ({
+                ...item,
+                assetName: item.assetName?.trim() || "RCM Purchase",
+                batchNo: item.batchNo?.trim() || `RCM-${index + 1}`,
+                quantity: Number(item.quantity) > 0 ? Number(item.quantity) : 1,
+                unit: item.unit || "NOS",
+                purchasePrice: Number(
+                    item.purchasePrice ?? item.taxableAmount ?? 0
+                ),
+            }));
         }
-        payload.items = payload.items ?? [];
         /** Validate each items */
         for(const item of payload.items){
-            if(!item?.productId || !item?.batchNo){
+            if (!isRcmPurchase && (!item?.productId || !item?.batchNo)) {
+                throw new ApiError("Missing required item fields", 400);
+            }
+            if (isRcmPurchase && !item?.assetName && !item?.productId) {
                 throw new ApiError("Missing required item fields", 400);
             }
 
@@ -246,13 +257,15 @@ export class PurchaseService {
          */
         const batchKeys = new Set();
 
-        for(const item of payload.items){
-            const key = `${item.productId}-${item.batchNo.trim()}`;
+        if (!isRcmPurchase) {
+            for(const item of payload.items){
+                const key = `${item.productId}-${(item.batchNo || "").trim()}`;
 
-            if(batchKeys.has(key)){
-                throw new ApiError(`Duplicate batch ${item.batchNo} for same product`, 400);
+                if(batchKeys.has(key)){
+                    throw new ApiError(`Duplicate batch ${item.batchNo} for same product`, 400);
+                }
+                batchKeys.add(key);
             }
-            batchKeys.add(key);
         }
 
         /** Agency / Branch / Invoice validation */
@@ -333,21 +346,27 @@ export class PurchaseService {
         const processedItems = [];
         const money = (v: number) =>
             Math.round(v * 100) / 100;
-        const productIds = [...new Set(payload.items.map(item => item.productId))];
-        const products = await prisma.product.findMany({
-            where: {
-                id: {
-                    in: productIds
+        const productIds = [...new Set(
+            payload.items
+                .map(item => item.productId)
+                .filter((id): id is string => Boolean(id))
+        )];
+        const products = productIds.length
+            ? await prisma.product.findMany({
+                where: {
+                    id: {
+                        in: productIds
+                    }
                 }
-            }
-        });
+            })
+            : [];
 
         const productMap = new Map(
             products.map(product => [product.id, product])
         );
 
         for(const item of payload.items){
-            if(!item.productId || !item.batchNo){
+            if (!isRcmPurchase && (!item.productId || !item.batchNo)) {
                 throw new ApiError("Missing required item fields", 400);
             }
 
@@ -360,23 +379,23 @@ export class PurchaseService {
             }
 
 
-            const product = productMap.get(item.productId);
+            const product = item.productId ? productMap.get(item.productId) : undefined;
 
-            if(!product){
+            if(!product && (!isRcmPurchase || item.productId)){
                 throw new ApiError(`Product not found for ID ${item.productId}`, 404);
             }
 
             // product gst percent
             const gstPercent =
-                payload.importedTotals
-                    ? Number(item.gstPercent ?? 0)
-                    : Number(product.applicableGST) || 0;
+                payload.importedTotals || isRcmPurchase
+                    ? Number(item.gstPercent ?? product?.applicableGST ?? 0)
+                    : Number(product?.applicableGST) || 0;
 
             // taxable amount = quantity * purchase price
             
 
             const taxableAmount =
-                payload.importedTotals
+                payload.importedTotals || (isRcmPurchase && item.taxableAmount != null)
                     ? Number(item.taxableAmount ?? 0)
                     : money(
                         Number(item.quantity) *
@@ -454,7 +473,8 @@ export class PurchaseService {
             );
 
             processedItems.push({
-                productId: item.productId,
+                productId: item.productId || null,
+                assetName: isRcmPurchase ? (item.assetName || "RCM Purchase") : item.assetName,
                 batchNo: item.batchNo,
                 quantity: item.quantity,
                 unit: item.unit,
@@ -1510,6 +1530,7 @@ export class PurchaseService {
             // ========================================================
             for (const item of lockedPurchase.items) {
                 if (!item.productId) continue;
+                if (lockedPurchase.voucherType === VoucherType.RCM_PURCHASE) continue;
 
                 // Add stock to inventory
                 const batch = await InventoryService.addStock(tx, {
