@@ -587,7 +587,7 @@ export class SalesService {
             include: {
                 agency: true,
                 branch: true,
-                items: { include: { ledger: true } },
+                items: { include: { ledger: true, product: true, batch: true } },
                 salesOrder: { include: { items: true } }
             }
         });

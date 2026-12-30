@@ -50,9 +50,12 @@ export class SalesToInvMapper {
         const quantityByUnit = new Map<string, number>();
         const taxMap = new Map<string, any>();
 
-        const items = sale.items.map((item: any, index: number) => {
+        const items = (Array.isArray(sale.items) ? sale.items : []).map((item: any, index: number) => {
             const unit = String(item.unit || "");
             const quantity = Number(item.quantity || 0);
+            const product = item.product || {};
+            const productName = product.name || item.assetName || "Item";
+            const hsnNo = product.hsnNo || "";
 
             quantityByUnit.set(
                 unit,
@@ -60,7 +63,7 @@ export class SalesToInvMapper {
             );
 
             const taxKey = [
-                item.product.hsnNo || "-",
+                hsnNo || "-",
                 Number(item.cgstPercent || 0),
                 Number(item.sgstPercent || 0),
                 Number(item.igstPercent || 0)
@@ -68,7 +71,7 @@ export class SalesToInvMapper {
 
             if (!taxMap.has(taxKey)) {
                 taxMap.set(taxKey, {
-                    hsn: item.product.hsnNo || "-",
+                    hsn: hsnNo || "-",
                     taxableValue: 0,
                     cgstRate: Number(item.cgstPercent || 0),
                     cgstAmount: 0,
@@ -88,7 +91,7 @@ export class SalesToInvMapper {
             taxRow.totalTax += Number(item.gstAmount || 0);
 
             const notes = [
-                item.product.description,
+                product.description,
                 item.batch?.batchNo
                     ? `Batch No: ${item.batch.batchNo.replace(/^Batch/i, "")}`
                     : ""
@@ -96,9 +99,9 @@ export class SalesToInvMapper {
 
             return {
                 slNo: index + 1,
-                productName: item.product.name,
+                productName,
                 notes,
-                hsn: item.product.hsnNo || "",
+                hsn: hsnNo,
                 quantity: quantity.toFixed(2),
                 unit,
                 rate: formatMoney(item.sellingPrice),
@@ -122,12 +125,13 @@ export class SalesToInvMapper {
             ? quantityTotals[0].unit
             : "";
 
+        const saleItems = Array.isArray(sale.items) ? sale.items : [];
         const outputTaxLines = [
             {
                 label: "OUTPUT CGST",
                 rate: Math.max(
                     0,
-                    ...sale.items.map((item: any) =>
+                    ...saleItems.map((item: any) =>
                         Number(item.cgstPercent || 0)
                     )
                 ),
@@ -137,7 +141,7 @@ export class SalesToInvMapper {
                 label: "OUTPUT SGST",
                 rate: Math.max(
                     0,
-                    ...sale.items.map((item: any) =>
+                    ...saleItems.map((item: any) =>
                         Number(item.sgstPercent || 0)
                     )
                 ),
@@ -147,7 +151,7 @@ export class SalesToInvMapper {
                 label: "OUTPUT IGST",
                 rate: Math.max(
                     0,
-                    ...sale.items.map((item: any) =>
+                    ...saleItems.map((item: any) =>
                         Number(item.igstPercent || 0)
                     )
                 ),

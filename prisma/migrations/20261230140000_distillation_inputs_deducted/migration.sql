@@ -1,0 +1,2 @@
+ALTER TABLE "Distillation"
+ADD COLUMN IF NOT EXISTS "inputsDeducted" BOOLEAN NOT NULL DEFAULT true;

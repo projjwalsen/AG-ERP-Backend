@@ -1496,6 +1496,8 @@ model Distillation {
   startedAt         DateTime           @default(now())
   endsAt            DateTime
   status            DistillationStatus @default(PROCESSING)
+  /** False until approval deducts the input batches. Existing rows stay true. */
+  inputsDeducted    Boolean            @default(true)
 
   outputProductId String?
   outputProduct   Product?        @relation("DistillationOutputProduct", fields: [outputProductId], references: [id], onDelete: SetNull)

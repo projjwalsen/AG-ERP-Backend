@@ -309,17 +309,6 @@ export class DistillationService {
                 });
             }
 
-            for (const row of prepared) {
-                await InventoryService.removeStock(tx, {
-                    branchId: input.branchId,
-                    productId: row.productId,
-                    batchId: row.batchId,
-                    quantity: row.quantity,
-                    unit: row.unit,
-                    transactionDate: startedAt,
-                });
-            }
-
             const distillation = await tx.distillation.create({
                 data: {
                     branchId: input.branchId,
@@ -328,7 +317,8 @@ export class DistillationService {
                     processingMinutes: minutes,
                     startedAt,
                     endsAt,
-                    status: DistillationStatus.PROCESSING,
+                    status: DistillationStatus.AWAITING_APPROVAL,
+                    inputsDeducted: false,
                     outputUnit,
                     remarks: input.remarks?.trim() || null,
                     createdById: actor.id,
@@ -413,7 +403,9 @@ export class DistillationService {
                 throw new ApiError("This distillation can no longer be terminated", 400);
             }
 
-            await this.applyWastages(tx, actor, existing, wastages);
+            if (existing.inputsDeducted !== false) {
+                await this.applyWastages(tx, actor, existing, wastages);
+            }
             const updated = await tx.distillation.update({
                 where: { id },
                 data: {
@@ -441,7 +433,6 @@ export class DistillationService {
                 throw new ApiError("Only awaiting-approval distillations can be rejected", 400);
             }
 
-            await this.applyWastages(tx, actor, existing, wastages);
             const updated = await tx.distillation.update({
                 where: { id },
                 data: {
@@ -568,6 +559,41 @@ export class DistillationService {
                 throw new ApiError("Only awaiting-approval distillations can be approved", 400);
             }
 
+            if (existing.inputsDeducted === false) {
+                for (const row of existing.inputs || []) {
+                    const batch = await tx.inventoryBatch.findUnique({
+                        where: { id: row.batchId },
+                        include: { product: true },
+                    });
+                    if (!batch || !batch.isActive) {
+                        throw new ApiError(
+                            `Batch for ${row.product?.name || "material"} is not available`,
+                            400
+                        );
+                    }
+                    const available = getAvailableQuantityForUnit(
+                        batch.availableQtyKG,
+                        batch.availableQtyLTR,
+                        row.unit
+                    );
+                    const qty = roundQty(Number(row.quantity));
+                    if (available + 1e-9 < qty) {
+                        throw new ApiError(
+                            `Insufficient stock for ${batch.product.name} (${batch.batchNo}): need ${qty} ${row.unit}, available ${available} ${row.unit}`,
+                            400
+                        );
+                    }
+                    await InventoryService.removeStock(tx, {
+                        branchId: existing.branchId,
+                        productId: row.productId,
+                        batchId: row.batchId,
+                        quantity: qty,
+                        unit: row.unit,
+                        transactionDate: new Date(),
+                    });
+                }
+            }
+
             const unit = input.outputUnit || existing.outputUnit || ProductUnit.KG;
             const outputName = (input.outputProductName?.trim() || existing.outputProductName || "").trim();
             const density =
@@ -663,6 +689,7 @@ export class DistillationService {
                 where: { id },
                 data: {
                     status: DistillationStatus.APPROVED,
+                    inputsDeducted: true,
                     outputProductName: outputName,
                     outputProductId: productId,
                     outputBatchId: outputBatch.id,
