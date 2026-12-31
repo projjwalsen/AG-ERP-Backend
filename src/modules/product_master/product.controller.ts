@@ -9,13 +9,15 @@ export const createProduct = async (req: Request, res: Response, next: NextFunct
         const {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
+            branchIds, branches, branchId
         } = req.body;
 
         const product = await ProductService.createProduct(actor, {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
+            branchIds, branches, branchId
         });
 
         return res.status(201).json({
@@ -31,7 +33,7 @@ export const createProduct = async (req: Request, res: Response, next: NextFunct
 export const getAllProducts = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;
-        const { category, search, productName } = (req as any).query;
+        const { category, search, productName, branchId } = (req as any).query;
         const page     = parseInt(req.query.page as string)     || 1;
         const limit    = parseInt(req.query.limit as string)    || 10;
         const isExport = (req.query.export as string) === "true" || false;
@@ -42,7 +44,8 @@ export const getAllProducts = async (req: Request, res: Response, next: NextFunc
             category: category as string,
             page,
             limit,
-            export: isExport
+            export: isExport,
+            branchId: branchId as string | undefined
         });
 
         if(isExport) {
@@ -105,13 +108,15 @@ export const updateProduct = async (req: Request, res: Response, next: NextFunct
         const {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG
+            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG,
+            branchIds, branches, branchId
         } = req.body;
 
         const product = await ProductService.updateProduct(actor, productId, {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG
+            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG,
+            branchIds, branches, branchId
         });
 
         return res.status(200).json({
@@ -148,7 +153,9 @@ export const getActiveProducts = async (req: Request, res: Response, next: NextF
     try {
         const actor = (req as any).user;
 
-        const products = await ProductService.getActiveProducts(actor);
+        const products = await ProductService.getActiveProducts(actor, {
+            branchId: req.query.branchId as string | undefined
+        });
 
         return res.status(200).json({
             success: true,

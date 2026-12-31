@@ -6796,6 +6796,140 @@ export class LedgerService {
         });
     }
 
+    private static rcmOutputLedgerName(taxKind: TaxKind) {
+        return `OUTPUT RCM ${taxKind}`;
+    }
+
+    static rcmJournalRemarks(invoiceNo: string, taxKind: TaxKind) {
+        return `RCM OUTPUT ${taxKind} for ${invoiceNo}`;
+    }
+
+    private static async getOutputRcmLedger(
+        client: DbClient,
+        taxKind: TaxKind
+    ) {
+        const name = this.rcmOutputLedgerName(taxKind);
+        const head = await client.journalHead.findFirst({
+            where: {
+                name,
+                parent: {
+                    name: "RCM",
+                    parent: {
+                        name: "GST",
+                        parent: { name: "Duties & Taxes" }
+                    }
+                }
+            },
+            include: { ledger: true }
+        });
+        if (head?.ledger) return head.ledger;
+
+        const existing = await client.ledger.findFirst({
+            where: { name },
+            orderBy: { createdAt: "asc" }
+        });
+        if (existing) return existing;
+
+        throw new ApiError(
+            `${name} ledger was not found under Duties & Taxes / GST / RCM`,
+            404
+        );
+    }
+
+    /**
+     * Reverse-charge liability for an RCM purchase.
+     * Debits the same Input GST ledgers used by a normal purchase and
+     * credits OUTPUT RCM CGST / SGST / IGST.
+     */
+    static async postPurchaseRcmJournals(
+        tx: Prisma.TransactionClient,
+        purchase: {
+            id: string;
+            invoiceNo: string;
+            branchId: string;
+            invoiceDate: Date | null;
+            approvedAt?: Date | null;
+            createdAt: Date;
+            totalCGSTAmount: Prisma.Decimal | number;
+            totalSGSTAmount: Prisma.Decimal | number;
+            totalIGSTAmount: Prisma.Decimal | number;
+        },
+        actorId: string
+    ) {
+        const taxes: Array<{ taxKind: TaxKind; amount: number }> = [
+            { taxKind: "CGST", amount: Number(purchase.totalCGSTAmount) },
+            { taxKind: "SGST", amount: Number(purchase.totalSGSTAmount) },
+            { taxKind: "IGST", amount: Number(purchase.totalIGSTAmount) }
+        ];
+
+        const posted = [];
+        for (const tax of taxes) {
+            const amount = money(tax.amount);
+            if (amount <= 0) continue;
+
+            const remarks = this.rcmJournalRemarks(purchase.invoiceNo, tax.taxKind);
+            const journal = await tx.journal.findFirst({
+                where: {
+                    branchId: purchase.branchId,
+                    remarks,
+                    status: { in: [JournalStatus.PENDING, JournalStatus.APPROVED] }
+                }
+            });
+            if (journal?.status === JournalStatus.APPROVED && journal.voucherId) {
+                posted.push(journal);
+                continue;
+            }
+
+            const [inputLedger, outputLedger] = await Promise.all([
+                this.getInputGstLedger(tx, purchase.branchId, tax.taxKind),
+                this.getOutputRcmLedger(tx, tax.taxKind)
+            ]);
+
+            const voucher = await this.createVoucher({
+                voucherType: VoucherType.JOURNAL,
+                sourceId: journal?.id || purchase.id,
+                branchId: purchase.branchId,
+                voucherDate:
+                    purchase.invoiceDate ??
+                    purchase.approvedAt ??
+                    purchase.createdAt,
+                narration: remarks,
+                entries: [
+                    {
+                        ledgerId: inputLedger.id,
+                        entryType: EntryType.DEBIT,
+                        amount,
+                        branchId: purchase.branchId,
+                        narration: remarks
+                    },
+                    {
+                        ledgerId: outputLedger.id,
+                        entryType: EntryType.CREDIT,
+                        amount,
+                        branchId: purchase.branchId,
+                        narration: remarks
+                    }
+                ]
+            }, tx);
+
+            if (journal) {
+                posted.push(await tx.journal.update({
+                    where: { id: journal.id },
+                    data: {
+                        status: JournalStatus.APPROVED,
+                        approvedById: actorId,
+                        approvedAt: new Date(),
+                        voucherId: voucher.id
+                    }
+                }));
+            } else {
+                posted.push(voucher);
+            }
+        }
+
+        return posted;
+    }
+
     static async getOrCreateTcsLedger(client: DbClient, branchId: string) {
         const branchCode = await this.getBranchCode(client, branchId);
 
@@ -6919,7 +7053,13 @@ export class LedgerService {
             : null;
 
         const assetPurchase = assetOrder?.orderType === "ASSET";
-        const vendorAmount = Number(purchase.grandTotal);
+        const isRcm =
+            Boolean(purchase.isRcm) ||
+            purchase.voucherType === VoucherType.RCM_PURCHASE;
+        const gstTotal = Number(purchase.totalGSTAmount);
+        const vendorAmount = isRcm
+            ? money(Number(purchase.grandTotal) - gstTotal)
+            : Number(purchase.grandTotal);
         const assetDebits: VoucherEntryPayload[] = [];
         if (assetPurchase) {
             const assetItems = await tx.purchaseItem.findMany({
@@ -6968,7 +7108,7 @@ export class LedgerService {
 
         for (const tax of taxes) {
 
-            if (money(tax.amount) <= 0) continue;
+            if (isRcm || money(tax.amount) <= 0) continue;
 
             const gstLedger =
                 await this.getInputGstLedger(

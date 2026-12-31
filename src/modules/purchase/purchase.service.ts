@@ -136,6 +136,7 @@ type createPurchasePayload = {
     invoiceNo: string;
     invoiceDate?: Date | string;
     voucherType?: VoucherType;
+    isRcm?: boolean | string | number | null;
     supplierInvoiceDate?: Date | string;
     otherReference?: string;
     remarks?: string;
@@ -200,6 +201,12 @@ export class PurchaseService {
             payload.voucherType ?? VoucherType.PURCHASE;
         const isRcmPurchase =
             voucherType === VoucherType.RCM_PURCHASE;
+        const isRcm =
+            payload.isRcm === true ||
+            payload.isRcm === "true" ||
+            payload.isRcm === 1 ||
+            payload.isRcm === "1" ||
+            isRcmPurchase;
 
         if (
             voucherType !== VoucherType.PURCHASE &&
@@ -639,6 +646,8 @@ export class PurchaseService {
                 voucherType:
                     payload.voucherType ?? VoucherType.PURCHASE,
 
+                isRcm,
+
                 otherReference:
                     payload.otherReference,
 
@@ -746,7 +755,94 @@ export class PurchaseService {
         }
 
         await this.createTaxCompanionJournals(actor, finalPurchase, payload);
+        if (isRcm) {
+            await this.createRcmCompanionJournals(actor, finalPurchase);
+        }
         return finalPurchase;
+    }
+
+    private static rcmTaxKinds(purchase: {
+        totalCGSTAmount: Prisma.Decimal | number;
+        totalSGSTAmount: Prisma.Decimal | number;
+        totalIGSTAmount: Prisma.Decimal | number;
+    }) {
+        return (
+            [
+                { taxKind: "CGST" as const, amount: Number(purchase.totalCGSTAmount) },
+                { taxKind: "SGST" as const, amount: Number(purchase.totalSGSTAmount) },
+                { taxKind: "IGST" as const, amount: Number(purchase.totalIGSTAmount) }
+            ] as const
+        ).filter((tax) => tax.amount > 0);
+    }
+
+    private static async createRcmCompanionJournals(
+        actor: any,
+        purchase: {
+            invoiceNo: string;
+            branchId: string;
+            agencyId: string;
+            invoiceDate: Date | null;
+            totalCGSTAmount: Prisma.Decimal | number;
+            totalSGSTAmount: Prisma.Decimal | number;
+            totalIGSTAmount: Prisma.Decimal | number;
+        }
+    ) {
+        for (const tax of this.rcmTaxKinds(purchase)) {
+            const remarks = LedgerService.rcmJournalRemarks(purchase.invoiceNo, tax.taxKind);
+            const existing = await prisma.journal.findFirst({
+                where: {
+                    branchId: purchase.branchId,
+                    remarks,
+                    status: { in: ["PENDING", "APPROVED"] }
+                }
+            });
+            if (existing) continue;
+
+            const head = await prisma.journalHead.findFirst({
+                where: {
+                    name: `OUTPUT RCM ${tax.taxKind}`,
+                    parent: {
+                        name: "RCM",
+                        parent: {
+                            name: "GST",
+                            parent: { name: "Duties & Taxes" }
+                        }
+                    }
+                },
+                include: { categories: true }
+            });
+            if (!head) {
+                throw new ApiError(
+                    `OUTPUT RCM ${tax.taxKind} journal head was not found under Duties & Taxes / GST / RCM`,
+                    404
+                );
+            }
+
+            const category =
+                head.categories.find((row) => row.isActive) ||
+                head.categories[0] ||
+                null;
+
+            await prisma.journal.create({
+                data: {
+                    branchId: purchase.branchId,
+                    agencyId: purchase.agencyId,
+                    journalHeadId: head.id,
+                    categoryId: category?.id ?? null,
+                    amount: tax.amount,
+                    direction: JournalDirection.INWARD,
+                    paymentMode: PaymentMode.OFFLINE,
+                    categoryPath: `Duties & Taxes/GST/RCM/OUTPUT RCM ${tax.taxKind}`,
+                    remarks,
+                    journalDate: purchase.invoiceDate ?? new Date(),
+                    status: JournalStatus.PENDING,
+                    createdById: actor.id,
+                    cgstAmount: tax.taxKind === "CGST" ? tax.amount : null,
+                    sgstAmount: tax.taxKind === "SGST" ? tax.amount : null,
+                    igstAmount: tax.taxKind === "IGST" ? tax.amount : null
+                }
+            });
+        }
     }
 
     private static async createTaxCompanionJournals(
@@ -1315,6 +1411,11 @@ export class PurchaseService {
         const grandTotal = money(subTotalAmount + totalGSTAmount + roundOffAmount);
         const tds = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TDS");
         const tcs = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TCS");
+        const isRcm =
+            payload.isRcm === true ||
+            payload.isRcm === "true" ||
+            payload.isRcm === 1 ||
+            payload.isRcm === "1";
 
         const purchase = await prisma.purchase.create({
             data: {
@@ -1328,6 +1429,7 @@ export class PurchaseService {
                     ? new Date(payload.supplierInvoiceDate)
                     : undefined,
                 voucherType: VoucherType.PURCHASE,
+                isRcm,
                 otherReference: payload.otherReference,
                 subtotalAmount: subTotalAmount,
                 totalCGSTAmount,
@@ -1374,6 +1476,9 @@ export class PurchaseService {
             tcsAmount: tcs.amount,
             tcsCategoryId: tcs.categoryId
         });
+        if (isRcm) {
+            await this.createRcmCompanionJournals(actor, purchase);
+        }
 
         return purchase;
     }
@@ -1553,7 +1658,12 @@ export class PurchaseService {
             // STEP 3: Update Agency Outstanding (Race Safe)
             // ========================================================
 
-            const invoiceTotal = Number(lockedPurchase.grandTotal);
+            const isRcmPurchaseApproval =
+                Boolean(lockedPurchase.isRcm) ||
+                lockedPurchase.voucherType === VoucherType.RCM_PURCHASE;
+            const invoiceTotal = isRcmPurchaseApproval
+                ? Number(lockedPurchase.grandTotal) - Number(lockedPurchase.totalGSTAmount)
+                : Number(lockedPurchase.grandTotal);
 
             let existing =
                 await tx.agencyOutstanding.findUnique({
@@ -1661,6 +1771,10 @@ export class PurchaseService {
 
             const voucher = await LedgerService.postPurchaseApproval(tx, lockedPurchase.id);
             await this.showAssetPurchaseInJournals(tx, lockedPurchase, voucher, actor);
+            if (isRcmPurchaseApproval) {
+                await this.createRcmCompanionJournals(actor, lockedPurchase);
+                await LedgerService.postPurchaseRcmJournals(tx, lockedPurchase, actor.id);
+            }
 
             return lockedPurchase;
         });
@@ -1787,7 +1901,7 @@ export class PurchaseService {
             throw new ApiError("Only pending purchase can be rejected", 400);
         }
 
-        return prisma.purchase.update({
+        const rejected = await prisma.purchase.update({
             where: {
                 id: purchaseId
             },
@@ -1798,6 +1912,22 @@ export class PurchaseService {
                 remarks
             }
         });
+
+        const rcmRemarks = (["CGST", "SGST", "IGST"] as const).map((taxKind) =>
+            LedgerService.rcmJournalRemarks(purchase.invoiceNo, taxKind)
+        );
+        await prisma.journal.updateMany({
+            where: {
+                branchId: purchase.branchId,
+                status: JournalStatus.PENDING,
+                remarks: { in: rcmRemarks }
+            },
+            data: {
+                status: JournalStatus.REJECTED
+            }
+        });
+
+        return rejected;
     }
 
     static async updatePurchase(

@@ -23,6 +23,7 @@ import {
     normalizeImportedTransactionType,
     singleSidedImportAmount
 } from "./transaction-import.utils";
+import { assignImportedAgency, assignImportedProduct } from "../branch/master-branch";
 
 export type JournalImportCache = {
     groups: Map<string, Promise<any>>;
@@ -822,7 +823,7 @@ export class ImportResolver {
      * The lookup is intentionally case-insensitive and idempotent so a
      * repeated import reuses the same product instead of creating another.
      */
-    static async ensureScrapDrumsProduct() {
+    static async ensureScrapDrumsProduct(branchId?: string) {
         const cacheKey = "SCRAP DRUM";
 
         if (this.productCache.has(cacheKey)) {
@@ -863,6 +864,7 @@ export class ImportResolver {
             }
         });
 
+        await assignImportedProduct(prisma, product.id, branchId);
         this.productCache.set(cacheKey, product);
         return product;
     }
@@ -1026,6 +1028,7 @@ export class ImportResolver {
                     type: dto.type
                 }
             });
+        await assignImportedAgency(prisma, resolvedAgency);
 
         if (dto.openingBalance != null || dto.openingBalanceDebit != null || dto.openingBalanceCredit != null) {
             const ledgerCategories = dto.type === AgencyType.VENDOR
@@ -1117,7 +1120,7 @@ export class ImportResolver {
 
     }
 
-    static async resolveOrCreateAgency(dto: GroupedVoucherDTO, type: AgencyType) {
+    static async resolveOrCreateAgency(dto: GroupedVoucherDTO, type: AgencyType, branchId?: string) {
 
         const cacheKey =
             dto.agencyGSTIN?.trim()
@@ -1326,6 +1329,10 @@ export class ImportResolver {
 
         }
 
+        if (created) {
+            await assignImportedAgency(prisma, created, branchId);
+        }
+
         this.agencyCache.set(
             cacheKey!,
             created
@@ -1502,11 +1509,12 @@ export class ImportResolver {
     }
 
     static async resolveProduct(
-        dto: ExcelRowDTO
+        dto: ExcelRowDTO,
+        branchId?: string
     ) {
 
         if (this.isScrapDrumsProduct(dto.particulars)) {
-            return this.ensureScrapDrumsProduct();
+            return this.ensureScrapDrumsProduct(branchId);
         }
 
         const normalizedName =
@@ -1586,6 +1594,7 @@ export class ImportResolver {
                     sellPricePerUnit: Number(dto.rate || 0)
                 }
             });
+            await assignImportedProduct(prisma, product.id, branchId);
         }
 
         this.productCache.set(
@@ -1717,7 +1726,6 @@ export class ImportResolver {
                         }
 
                     });
-
             }
             else {
 
@@ -1760,6 +1768,8 @@ export class ImportResolver {
                         data: updateData
                     });
             }
+
+            await assignImportedProduct(tx, product.id, branchId);
 
             /*
             ==========================================
@@ -2023,7 +2033,8 @@ export class ImportResolver {
     }
 
     static async resolveOrCreateProduct(
-        dto: ExcelRowDTO
+        dto: ExcelRowDTO,
+        branchId?: string
     ) {
 
         const normalizedName =
@@ -2254,6 +2265,8 @@ export class ImportResolver {
                     }
 
                 });
+
+            await assignImportedProduct(prisma, created.id, branchId);
 
             this.productCache.set(
                 cacheKey,
@@ -2704,16 +2717,17 @@ export class ImportResolver {
                 .toUpperCase()
                 .includes("RCM PURCHASE");
 
-        const agency =
-            await this.resolveOrCreateAgency(
-                voucher,
-                AgencyType.VENDOR
-            );
-
         const branch = 
             await this.resolveOrCreateBranch(
                 voucher,
                 false
+            );
+
+        const agency =
+            await this.resolveOrCreateAgency(
+                voucher,
+                AgencyType.VENDOR,
+                branch?.id
             );
 
         const productRows = isRcmPurchase
@@ -2728,7 +2742,8 @@ export class ImportResolver {
             productRows.map(async row => {
                 const product = 
                     await this.resolveOrCreateProduct(
-                        row
+                        row,
+                        branch?.id
                     );
 
                 return {
@@ -2911,6 +2926,7 @@ export class ImportResolver {
                     isActive: true
                 }
             });
+            await assignImportedAgency(prisma, agency, branch.id);
         }
 
         return prisma.sale.create({
@@ -2933,17 +2949,18 @@ export class ImportResolver {
         voucher: GroupedVoucherDTO
     ): Promise<any> {
 
-        const agency =
-            await this.resolveOrCreateAgency(
-                voucher,
-                AgencyType.CLIENT
-            );
-
         const branch = await prisma.branch.findFirst({
             where: {
                 isActive: true
             }
         });
+
+        const agency =
+            await this.resolveOrCreateAgency(
+                voucher,
+                AgencyType.CLIENT,
+                branch?.id
+            );
 
         if (!branch) {
             throw new ApiError(
@@ -2975,7 +2992,8 @@ export class ImportResolver {
 
             const product =
                 await this.resolveProduct(
-                    row
+                    row,
+                    branch.id
                 );
 
             const isScrapDrums = this.isScrapDrumsProduct(row.particulars);
@@ -4141,6 +4159,7 @@ export class ImportResolver {
                     type: agencyType
                 }
             });
+            await assignImportedAgency(prisma, createdAgency, branch.id);
             await prisma.$transaction(tx =>
                 LedgerService.ensureAgencyLedgers(
                     tx,
@@ -4927,6 +4946,7 @@ export class ImportResolver {
             agency = await prisma.agency.create({
                 data: { name: partyName, type: AgencyType.CLIENT }
             });
+            await assignImportedAgency(prisma, agency, branch.id);
         } else if (agency.type === AgencyType.VENDOR) {
             agency = await prisma.agency.update({
                 where: { id: agency.id },

@@ -13,6 +13,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             invoiceDate,
             supplierInvoiceDate,
             voucherType,
+            isRcm,
 
             otherReference,
 
@@ -49,6 +50,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             invoiceDate,
             supplierInvoiceDate,
             voucherType: voucherType || VoucherType.PURCHASE,
+            isRcm,
             otherReference,
             roundOffAmount,
             subtotalAmount,

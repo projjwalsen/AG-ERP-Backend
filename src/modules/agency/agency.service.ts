@@ -7,6 +7,7 @@ import { LedgerService } from "../accounting/ledger/ledger.service";
 // import { lookupAgencyGstin } from "../gst/ewaybill.client";
 import { emptyGstMetadata, type AgencyGstMetadata } from "../gst/gstin-details";
 import { resolveAgencyCreditTerms } from "./agency-credit";
+import { readBranchIds, requireActiveBranches } from "../branch/master-branch";
 
 export type AgencyBranchInput = {
     branchId: string;
@@ -125,29 +126,12 @@ export class AgencyService {
             }
         }
 
-        if(payload.branches && payload.branches.length > 0) {
-            const uniqueBranchIds = [...new Set(payload.branches.map(b => b.branchId))];
-
-            if(uniqueBranchIds.length !== payload.branches.length) {
-                throw new ApiError("Duplicate branch entries are not allowed", 400);
-            }
-
-            const validBranches = await prisma.branch.findMany({
-                where: {
-                    id: {
-                        in: uniqueBranchIds
-                    },
-                    isActive: true
-                },
-                select: {
-                    id: true
-                }
-            });
-
-            if(validBranches.length !== uniqueBranchIds.length){
-                throw new ApiError("One or more branches are invalid or inactive", 400);
-            }
-        }
+        const branchIds = readBranchIds(payload);
+        await requireActiveBranches(prisma, branchIds);
+        payload.branches = branchIds.map((branchId) => ({
+            branchId,
+            openingBalance: payload.branches?.find((row) => row.branchId === branchId)?.openingBalance ?? 0,
+        }));
 
         if (
             payload.pinCode &&
@@ -438,6 +422,7 @@ export class AgencyService {
                 branches: {
                     select: {
                         id: true,
+                        branchId: true,
                         openingBalance: true,
                         isActive: true,
                         branch: {
@@ -465,6 +450,7 @@ export class AgencyService {
             ...agency,
             branches: agency.branches.map((ab) => ({
                 agencyBranchId: ab.id,
+                branchId: ab.branchId,
                 openingBalance: ab.openingBalance,
                 isActive: ab.isActive,
                 branch: ab.branch,
@@ -648,18 +634,30 @@ export class AgencyService {
 
             if(payload.branches) {
                 await tx.agencyBranch.deleteMany({
-                    where: { agencyId }
+                    where: {
+                        agencyId,
+                        branchId: { notIn: payload.branches.map((b) => b.branchId) }
+                    }
                 });
 
-                await tx.agencyBranch.createMany({
-                    data: payload.branches.map((b) => ({
-                        agencyId,
-                        branchId: b.branchId,
-                        openingBalance: b.openingBalance ?? 0,
-                        isActive: true,
-                    })),
-                    skipDuplicates: true,
-                });
+                // Keep the stored opening balance when an edit only resends the branch.
+                for (const b of payload.branches) {
+                    await tx.agencyBranch.upsert({
+                        where: { agencyId_branchId: { agencyId, branchId: b.branchId } },
+                        update: {
+                            isActive: true,
+                            ...(b.openingBalance !== undefined && b.openingBalance !== null
+                                ? { openingBalance: b.openingBalance }
+                                : {}),
+                        },
+                        create: {
+                            agencyId,
+                            branchId: b.branchId,
+                            openingBalance: b.openingBalance ?? 0,
+                            isActive: true,
+                        },
+                    });
+                }
             }
 
             const existingBranches = payload.branches

@@ -97,6 +97,7 @@ model Branch {
   ledger               Ledger[]
   ledgerEntries        LedgerEntry[]
   agencies             AgencyBranch[]
+  products             ProductBranch[]
   bankAccounts         BankAccount[]
   inventoryBatches     InventoryBatch[]
   purchases            Purchase[]
@@ -311,6 +312,25 @@ model AgencyBranch {
   @@index([branchId])
 }
 
+model ProductBranch {
+  id String @id @default(uuid())
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, branchId])
+  @@index([productId])
+  @@index([branchId])
+}
+
 enum OutstandingType {
   DEBIT
   CREDIT
@@ -413,6 +433,7 @@ model Product {
   updatedAt DateTime @updatedAt
 
   inventories               Inventory[]
+  branches                  ProductBranch[]
   inventoryBatches          InventoryBatch[]
   purchaseItems             PurchaseItem[]
   salesItems                SalesItem[]
@@ -629,6 +650,8 @@ model Purchase {
   supplierInvoiceDate DateTime? // If supplier invoice differs
   voucherType         VoucherType? // PURCHASE by default
   otherReference      String?
+  /** When true, reverse-charge GST is booked to OUTPUT RCM ledgers. */
+  isRcm               Boolean  @default(false)
 
   /**
    * ---------------- GST Amounts ----------------
