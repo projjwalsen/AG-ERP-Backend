@@ -77,9 +77,7 @@ export const buildAccessLogXlsx = async (rows: ExportRow[]): Promise<Buffer> => 
     const workbook = new ExcelJS.Workbook();
     workbook.created = new Date();
 
-    const sheet = workbook.addWorksheet("Activity Log", {
-        views: [{ state: "frozen", ySplit: 1 }]
-    });
+    const sheet = workbook.addWorksheet("Activity Log");
 
     sheet.columns = COLUMNS.map(column => ({
         header: column.header,

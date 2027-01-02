@@ -1,6 +1,7 @@
 import { LedgerNature, LedgerType, Prisma } from "@prisma/client";
 import { createHash } from "crypto";
 import { prisma } from "../../../config/db";
+import { restrictedBranchIds, visibleLedgerWhere } from "../../../core/branchScope";
 import { ApiError } from "../../../core/middleware/errorHandler";
 import { LedgerService } from "./ledger.service";
 import { buildDuplicateLedgerGroupDisplayMap, resolveLedgerGroupDisplayId } from "./ledger-group-display";
@@ -19,9 +20,14 @@ const isLedgerNature = (value: unknown): value is LedgerNature =>
 export class LedgerMappingService {
     static async getTree(options: { branchId?: string; includeInactive?: boolean } = {}) {
         const { branchId, includeInactive = false } = options;
+        // Raw SQL and nested ledgers are not covered by the branch scope.
+        const branchIds = branchId ? [branchId] : restrictedBranchIds();
+        const voucherBranch = branchIds.length
+            ? Prisma.sql`AND v."branchId" IN (${Prisma.join(branchIds)})`
+            : Prisma.empty;
         const ledgerWhere = {
             ...(includeInactive ? {} : { isActive: true }),
-            ...(branchId ? { OR: [{ branchId }, { branchId: null }] } : {})
+            ...(branchIds.length ? visibleLedgerWhere(branchIds) : {})
         };
         const [groups, ledgerCounts, groupCounts] = await Promise.all([
             prisma.ledgerGroup.findMany({
@@ -43,7 +49,7 @@ export class LedgerMappingService {
                 JOIN "Voucher" v ON v."id" = le."voucherId"
                 JOIN "Ledger" l ON l."id" = le."ledgerId"
                 WHERE ${includeInactive ? Prisma.sql`TRUE` : Prisma.sql`l."isActive" = TRUE`}
-                ${branchId ? Prisma.sql`AND v."branchId" = ${branchId}` : Prisma.empty}
+                ${voucherBranch}
                 GROUP BY le."ledgerId"
             `),
             prisma.$queryRaw<Array<{ groupId: string; voucherCount: number }>>(Prisma.sql`
@@ -61,7 +67,7 @@ export class LedgerMappingService {
                 JOIN "LedgerEntry" le ON le."ledgerId" = l."id"
                 JOIN "Voucher" v ON v."id" = le."voucherId"
                 WHERE ${includeInactive ? Prisma.sql`TRUE` : Prisma.sql`l."isActive" = TRUE`}
-                ${branchId ? Prisma.sql`AND v."branchId" = ${branchId}` : Prisma.empty}
+                ${voucherBranch}
                 GROUP BY d."rootId"
             `)
         ]);
@@ -69,6 +75,26 @@ export class LedgerMappingService {
         const leafCounts = new Map<string, number>(ledgerCounts.map(row => [row.ledgerId, Number(row.voucherCount)] as const));
         const hierarchyCounts = new Map<string, number>(groupCounts.map(row => [row.groupId, Number(row.voucherCount)] as const));
         const groupById = new Map<string, any>();
+
+        // The stored balance of a shared ledger includes other branches, so a
+        // single-branch user gets the total of their own branch's entries.
+        const sharedBalances = new Map<string, number>();
+        if (restrictedBranchIds().length) {
+            const totals = await prisma.ledgerEntry.groupBy({
+                by: ["ledgerId", "entryType"],
+                where: { ledger: { branchId: null } },
+                _sum: { amount: true }
+            });
+            for (const row of totals) {
+                const signed = Number(row._sum.amount || 0) * (row.entryType === "DEBIT" ? 1 : -1);
+                sharedBalances.set(row.ledgerId, (sharedBalances.get(row.ledgerId) || 0) + signed);
+            }
+        }
+        const balanceOf = (ledger: { id: string; branchId: string | null; nature: LedgerNature; currentBalance: unknown }) => {
+            if (ledger.branchId || !restrictedBranchIds().length) return Number(ledger.currentBalance);
+            const debit = sharedBalances.get(ledger.id) || 0;
+            return Number((ledger.nature === LedgerNature.DEBIT ? debit : -debit).toFixed(2));
+        };
 
         for (const group of groups) {
             groupById.set(group.id, {
@@ -84,7 +110,7 @@ export class LedgerMappingService {
                 children: [] as any[],
                 ledgers: group.ledgers.map(ledger => ({
                     ...ledger,
-                    currentBalance: Number(ledger.currentBalance),
+                    currentBalance: balanceOf(ledger),
                     voucherCount: leafCounts.get(ledger.id) || 0,
                     fullPath: ""
                 }))

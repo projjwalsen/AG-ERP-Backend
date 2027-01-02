@@ -23,12 +23,18 @@ export interface ExportColumn<T> {
   width?: number;
 
   maxLength?: number;
+
+  numFmt?: string;
+
+  align?: "left" | "center" | "right";
 }
 
 export interface ExportRequest<T> {
   filename: string;
   sheetName?: string;
   title?: string;
+  period?: string;
+  totalLabelColumn?: number;
 
   columns: ExportColumn<T>[];
 
@@ -191,7 +197,6 @@ export class ExcelService {
             cell.border = { top: { style: "double" } };
         });
 
-        worksheet.views = [{ state: "frozen", ySplit: 11 }];
         worksheet.pageSetup.printTitlesRow = "9:11";
 
         res.status(200);
@@ -349,7 +354,6 @@ export class ExcelService {
         ], true);
         totalRow.eachCell({ includeEmpty: true }, cell => { cell.fill = highlightYellow; });
 
-        worksheet.views = [{ state: "frozen", ySplit: 12 }];
         worksheet.pageSetup.printTitlesRow = "10:12";
 
         res.status(200);
@@ -541,76 +545,35 @@ export class ExcelService {
 
         let currentRow = 1;
 
-        if (options.showCompanyName && options.companyName) {
-
+        const writeMetaRow = (
+            value: string,
+            font: Partial<ExcelJS.Font>,
+            height = 18
+        ) => {
             worksheet.mergeCells(
                 currentRow,
                 1,
                 currentRow,
-                options.columns.length
+                Math.max(options.columns.length, 1)
             );
-
-            const companyCell =
-                worksheet.getCell(currentRow, 1);
-
-            companyCell.value =
-                options.companyName;
-
-            companyCell.font = {
-                bold: true,
-                size: 18
-            };
-
-            companyCell.alignment = {
-                horizontal: "center",
+            const cell = worksheet.getCell(currentRow, 1);
+            cell.value = value;
+            cell.font = font;
+            cell.alignment = {
+                horizontal: "left",
                 vertical: "middle"
             };
-
-            worksheet.getRow(currentRow).height = 28;
-
+            worksheet.getRow(currentRow).height = height;
             currentRow++;
+        };
+
+        if (options.companyName && options.showCompanyName !== false) {
+            writeMetaRow(options.companyName, { bold: true, size: 14, color: { argb: "FF1F2937" } }, 22);
         }
 
         if (options.title) {
-
-            worksheet.mergeCells(
-                currentRow,
-                1,
-                currentRow,
-                options.columns.length
-            );
-
-            const titleCell =
-                worksheet.getCell(currentRow, 1);
-
-            titleCell.value =
-                options.title;
-
-            titleCell.font = {
-                bold: true,
-                size: 18
-            };
-
-            titleCell.alignment = {
-                horizontal: "center",
-                vertical: "middle"
-            };
-
-            worksheet.getRow(currentRow).height = 28;
-
-            currentRow++;
-
-            worksheet.mergeCells(
-                currentRow,
-                1,
-                currentRow,
-                options.columns.length
-            );
-
-            const generatedCell =
-                worksheet.getCell(currentRow, 1);
-
-            generatedCell.value =
+            writeMetaRow(options.title, { bold: true, size: 16, color: { argb: "FF111827" } }, 24);
+            writeMetaRow(
                 `Date of Generation : ${new Intl.DateTimeFormat(
                     "en-IN",
                     {
@@ -622,25 +585,31 @@ export class ExcelService {
                         minute: "2-digit",
                         hour12: true
                     }
-                ).format(new Date())}`;
-
-            generatedCell.font = {
-                bold: true,
-                size: 12,
-                color: {
-                    argb: "404040"
-                }
-            };
-
-            generatedCell.alignment = {
-                horizontal: "center",
-                vertical: "middle"
-            };
-
-            worksheet.getRow(currentRow).height = 20;
-
-            currentRow++;
+                ).format(new Date())}`,
+                { bold: true, size: 10, color: { argb: "FF4B5563" } },
+                18
+            );
         }
+
+        if (options.period) {
+            writeMetaRow(`Period : ${options.period}`, { size: 10, color: { argb: "FF374151" } }, 18);
+        }
+
+        const filterEntries = Object.entries(options.filters || {}).filter(([, value]) =>
+            value !== undefined && value !== null && String(value).trim() !== ""
+        );
+        writeMetaRow(
+            filterEntries.length
+                ? `Filters : ${filterEntries.map(([key, value]) => `${key}: ${value}`).join("  |  ")}`
+                : "Filters : All records",
+            { size: 10, color: { argb: "FF374151" } },
+            18
+        );
+        writeMetaRow(
+            `Total Records : ${options.data.length}`,
+            { bold: true, size: 10, color: { argb: "FF111827" } },
+            18
+        );
 
         const headerRowNumber = currentRow + 1;
 
@@ -685,40 +654,33 @@ export class ExcelService {
             cell.font = {
                 bold: true,
                 color: {
-                    argb: "000000"
-                }
+                    argb: "FFFFFFFF"
+                },
+                name: "Calibri",
+                size: 10
             };
 
             cell.fill = {
                 type: "pattern",
                 pattern: "solid",
                 fgColor: {
-                    argb: "D9EAF7" // Light Blue
+                    argb: "FF1F4E79"
                 }
             };
 
             cell.alignment = {
                 horizontal: "center",
-                vertical: "middle"
+                vertical: "middle",
+                wrapText: true
             };
 
             cell.border = {
-                top: { style: "thin" },
-                left: { style: "thin" },
-                right: { style: "thin" },
-                bottom: { style: "thin" }
+                top: { style: "thin", color: { argb: "FF1F4E79" } },
+                left: { style: "thin", color: { argb: "FF1F4E79" } },
+                right: { style: "thin", color: { argb: "FF1F4E79" } },
+                bottom: { style: "thin", color: { argb: "FF1F4E79" } }
             };
         });
-
-        /**
-         * Freeze Header
-         */
-        worksheet.views = [
-            {
-                state: "frozen",
-                ySplit: headerRowNumber
-            }
-        ];
 
         /**
          * Auto Filter
@@ -729,16 +691,28 @@ export class ExcelService {
                 column: 1
             },
             to: {
-                row: headerRowNumber,
+                row: Math.max(headerRowNumber, headerRowNumber + options.data.length),
                 column: options.columns.length
             }
         };
+
+        worksheet.pageSetup = {
+            orientation: "landscape",
+            fitToPage: true,
+            fitToWidth: 1,
+            fitToHeight: 0,
+            paperSize: 9,
+            margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 }
+        };
+        worksheet.pageSetup.printTitlesRow = `${headerRowNumber}:${headerRowNumber}`;
 
         /**
          * ==========================
          * Data Rows
          * ==========================
          */
+        const compactExport = options.data.length > 3000;
+
         options.data.forEach((row, index) => {
 
             const values =
@@ -782,7 +756,28 @@ export class ExcelService {
 
                     cell.numFmt =
                         "dd-mmm-yyyy";
+                } else if (col.numFmt && raw !== "" && raw !== null && raw !== undefined) {
+                    // Keep formatted amounts/quantities numeric after text truncation.
+                    if (typeof raw === "number" && Number.isFinite(raw)) cell.value = raw;
+                    cell.numFmt = col.numFmt;
                 }
+
+                cell.border = {
+                    top: { style: "thin", color: { argb: "FFD1D5DB" } },
+                    left: { style: "thin", color: { argb: "FFD1D5DB" } },
+                    right: { style: "thin", color: { argb: "FFD1D5DB" } },
+                    bottom: { style: "thin", color: { argb: "FFD1D5DB" } }
+                };
+                cell.alignment = {
+                    horizontal: col.align || (typeof raw === "number" ? "right" : "left"),
+                    vertical: "middle",
+                    wrapText: !compactExport
+                };
+                cell.font = {
+                    name: "Calibri",
+                    size: 10,
+                    color: { argb: "FF111827" }
+                };
             });
 
             /**
@@ -791,6 +786,18 @@ export class ExcelService {
             excelRow.alignment = {
                 vertical: "middle"
             };
+
+            if (!compactExport && index % 2 === 1) {
+                excelRow.eachCell(cell => {
+                    if (!cell.fill || (cell.fill as ExcelJS.FillPattern).fgColor?.argb === undefined) {
+                        cell.fill = {
+                            type: "pattern",
+                            pattern: "solid",
+                            fgColor: { argb: "FFF8FAFC" }
+                        };
+                    }
+                });
+            }
 
             /**
              * Custom row styles
@@ -820,6 +827,67 @@ export class ExcelService {
                 }
             }
         });
+
+        const moneyColumnIndexes = options.columns
+            .map((col, index) => {
+                const header = col.header.toLowerCase();
+                const isAmountHeader =
+                    /amount|total|balance|debit|credit|cgst|sgst|igst|tds|tcs|value|gross|tax|sales|purchase|income|expense|cost|round.?off|r\/off/i.test(header) &&
+                    !/rate|price|percent|quantity|count|stock|unit/i.test(header);
+                const hasNumericValue = options.data.some(row => {
+                    const raw =
+                        typeof col.value === "function"
+                            ? col.value(row)
+                            : getByPath(row, String(col.key));
+                    return raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw));
+                });
+                return isAmountHeader && (col.numFmt?.includes("#") || hasNumericValue)
+                    ? index
+                    : -1;
+            })
+            .filter(index => index >= 0);
+
+        {
+            const totals = options.columns.map((col, index) => {
+                if (index === (options.totalLabelColumn ?? 0)) return "Grand Total";
+                if (!moneyColumnIndexes.includes(index)) return "";
+                const sum = options.data.reduce((acc, row) => {
+                    const raw =
+                        typeof col.value === "function"
+                            ? col.value(row)
+                            : getByPath(row, String(col.key));
+                    const amount = Number(raw);
+                    return acc + (Number.isFinite(amount) ? amount : 0);
+                }, 0);
+                return Math.round(sum * 100) / 100;
+            });
+            const totalRow = worksheet.addRow(totals);
+            totalRow.height = 22;
+            totalRow.eachCell({ includeEmpty: true }, (cell, columnNumber) => {
+                const col = options.columns[columnNumber - 1];
+                cell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF111827" } };
+                cell.fill = {
+                    type: "pattern",
+                    pattern: "solid",
+                    fgColor: { argb: "FFE8EEF5" }
+                };
+                cell.border = {
+                    top: { style: "thin", color: { argb: "FF1F4E79" } },
+                    left: { style: "thin", color: { argb: "FFD1D5DB" } },
+                    right: { style: "thin", color: { argb: "FFD1D5DB" } },
+                    bottom: { style: "double", color: { argb: "FF1F4E79" } }
+                };
+                cell.alignment = {
+                    horizontal: moneyColumnIndexes.includes(columnNumber - 1) ? "right" : "left",
+                    vertical: "middle"
+                };
+                if (col?.numFmt && moneyColumnIndexes.includes(columnNumber - 1)) {
+                    cell.numFmt = col.numFmt;
+                } else if (moneyColumnIndexes.includes(columnNumber - 1)) {
+                    cell.numFmt = "#,##0.00;[Red]-#,##0.00";
+                }
+            });
+        }
 
         /**
          * Global Row Style
@@ -1677,13 +1745,6 @@ export class ExcelService {
             totalRow.getCell(col).numFmt = currencyFormat;
         });
 
-        worksheet.views = [
-            {
-                state: "frozen",
-                ySplit: 10
-            }
-        ];
-
         worksheet.autoFilter = {
             from: "A10",
             to: `M${Math.max(totalRowNo - 1, 11)}`
@@ -1919,13 +1980,6 @@ export class ExcelService {
             ageingTotal.getCell(col).numFmt = currencyFormat;
         });
 
-        ageingSheet.views = [
-            {
-                state: "frozen",
-                ySplit: 7
-            }
-        ];
-
         ageingSheet.autoFilter = {
             from: "A7",
             to: `N${Math.max(ageingTotalRowNo - 1, 8)}`
@@ -1991,7 +2045,6 @@ export class ExcelService {
             workbook.created = new Date();
 
             const worksheet = workbook.addWorksheet("Day Book");
-            worksheet.views = [{ state: "frozen", ySplit: 9 }];
             worksheet.pageSetup = {
                 paperSize: 9,
                 orientation: "landscape",
@@ -2586,13 +2639,6 @@ export class ExcelService {
             to: `M${summaryLastRow}`
         };
 
-        summarySheet.views = [
-            {
-                state: "frozen",
-                ySplit: 11
-            }
-        ];
-
         /**
          * ===================================================
          * Double Entry Day Book
@@ -2765,13 +2811,6 @@ export class ExcelService {
             to: `L${entryLastRow}`
         };
 
-        entrySheet.views = [
-            {
-                state: "frozen",
-                ySplit: 9
-            }
-        ];
-
         listSheet.getColumn(1).values = [
             "Voucher Type",
             "Sale",
@@ -2898,13 +2937,6 @@ export class ExcelService {
                 footer: 0.2
             }
         };
-
-        worksheet.views = [
-            {
-                state: "frozen",
-                ySplit: 11
-            }
-        ];
 
         worksheet.properties.defaultRowHeight = 15;
 
@@ -4322,17 +4354,6 @@ export class ExcelService {
                 }
             };
         }
-
-        /* ============================================================
-           FREEZE HEADER
-        ============================================================ */
-
-        worksheet.views = [
-            {
-                state: "frozen",
-                ySplit: headerRowNumber
-            }
-        ];
 
         worksheet.pageSetup.printTitlesRow =
             `${headerRowNumber}:${headerRowNumber}`;

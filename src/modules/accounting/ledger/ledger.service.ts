@@ -18,6 +18,8 @@ import {
     TransactionStatus,
     VoucherType
 } from "@prisma/client";
+import { restrictedBranchId, restrictedBranchIds, runWithoutBranchScope } from "../../../core/branchScope";
+import { assertBranchAccess, branchIdFilter, canAccessBranch, resolveRequestedBranchId } from "../../../core/branchAccess.util";
 import { createHash, randomUUID } from "crypto";
 import { prisma } from "../../../config/db";
 import { ApiError } from "../../../core/middleware/errorHandler";
@@ -42,6 +44,20 @@ import {
 
 type DbClient = any;
 type TaxKind = "CGST" | "SGST" | "IGST";
+
+const istCalendarDay = (value: Date) =>
+    new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).format(value);
+
+const istStartOfDay = (value: Date) =>
+    new Date(`${istCalendarDay(value)}T00:00:00.000+05:30`);
+
+const istEndOfDay = (value: Date) =>
+    new Date(`${istCalendarDay(value)}T23:59:59.999+05:30`);
 
 type LedgerMasterPayload = {
     name: string;
@@ -113,6 +129,31 @@ const getJournalDirection = (journal: {
         ? JournalDirection.INWARD
         : JournalDirection.OUTWARD
 );
+
+const journalGstFields = {
+    cgstAmount: true,
+    sgstAmount: true,
+    igstAmount: true,
+    isRcm: true,
+    importKey: true
+} as const;
+
+/** What was paid or received for a journal: its amount plus the GST posted with it. */
+const journalPaidAmount = (journal: {
+    amount: unknown;
+    cgstAmount: unknown;
+    sgstAmount: unknown;
+    igstAmount: unknown;
+    isRcm: boolean;
+    importKey: string | null;
+}) => journal.isRcm || journal.importKey
+    ? Number(journal.amount)
+    : money(
+        Number(journal.amount) +
+        Number(journal.cgstAmount || 0) +
+        Number(journal.sgstAmount || 0) +
+        Number(journal.igstAmount || 0)
+    );
 
 const ROOT_GROUPS: Record<string, { name: string; nature: LedgerNature }> = {
     ASSETS: { name: "Assets", nature: LedgerNature.DEBIT },
@@ -444,14 +485,17 @@ export class LedgerService {
     }
 
     static async syncCachedBalance(client: DbClient, ledgerId: string) {
-        const balance = await this.calculateLedgerBalance(ledgerId, client);
+        // The stored balance covers every branch, whoever triggers the update.
+        return runWithoutBranchScope(async () => {
+            const balance = await this.calculateLedgerBalance(ledgerId, client);
 
-        await client.ledger.update({
-            where: { id: ledgerId },
-            data: { currentBalance: balance.closingBalance }
+            await client.ledger.update({
+                where: { id: ledgerId },
+                data: { currentBalance: balance.closingBalance }
+            });
+
+            return balance;
         });
-
-        return balance;
     }
 
     public static async getOrCreateLedger(client: DbClient, seed: LedgerSeed) {
@@ -666,7 +710,7 @@ export class LedgerService {
             endDate.setHours(23, 59, 59, 999);
         }
 
-        const branchId = actor.branchAccessType === "ALL" ? query?.branchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const andFilters: Prisma.LedgerWhereInput[] = [];
 
@@ -1197,11 +1241,7 @@ export class LedgerService {
             );
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            ledger.branchId &&
-            ledger.branchId !== actor.branchId
-        ) {
+        if (ledger.branchId && !canAccessBranch(actor, ledger.branchId)) {
             throw new ApiError(
                 "You do not have access to this ledger",
                 403
@@ -1355,10 +1395,13 @@ export class LedgerService {
                         ledger.openingBalance
                     ),
                 
+                // The stored balance of a shared ledger includes other branches.
                 currentBalance:
-                    money(
-                        ledger.currentBalance
-                    ),
+                    restrictedBranchIds().length > 0 && !ledger.branch
+                        ? balance.closingBalance
+                        : money(
+                            ledger.currentBalance
+                        ),
 
                 debit:
                     balance.totalDebit,
@@ -1417,6 +1460,8 @@ export class LedgerService {
         startDate?: Date,
         endDate?: Date
     ) {
+        if (startDate) startDate = istStartOfDay(startDate);
+        if (endDate) endDate = istEndOfDay(endDate);
         const label = category === "CASH" ? "Cash" : "Bank";
         const ledgerGroups = await prisma.ledgerGroup.findMany({
             select: { id: true, code: true, name: true, parentId: true }
@@ -1692,9 +1737,12 @@ export class LedgerService {
             voucherType: VoucherType,
             journals?: Array<{
                 status: JournalStatus;
+                paymentLedgerId?: string | null;
                 journalHead?: { name: string; parent?: { name: string } | null } | null;
             }>
         ) => {
+            // A journal paid through this very account always belongs in its book.
+            if (journals?.some(journal => journal.paymentLedgerId === ledgerId)) return true;
             const ledgerCategory = ledgerCategoryById.get(ledgerId);
             if (ledgerCategory === LedgerType.CASH) {
                 if (voucherType !== VoucherType.JOURNAL) return false;
@@ -1761,6 +1809,7 @@ export class LedgerService {
                                     journals: {
                                         select: {
                                             status: true,
+                                            paymentLedgerId: true,
                                             journalHead: {
                                                 select: {
                                                     name: true,
@@ -1863,6 +1912,15 @@ export class LedgerService {
             }
         }
 
+        const startDay = startDate ? istCalendarDay(startDate) : null;
+        const endDay = endDate ? istCalendarDay(endDate) : null;
+        const inBookPeriod = (value: Date) => {
+            const day = istCalendarDay(value);
+            if (startDay && day < startDay) return false;
+            if (endDay && day > endDay) return false;
+            return true;
+        };
+
         const voucherDateFilter = startDate || endDate
             ? {
                 ...(startDate && { gte: startDate }),
@@ -1900,6 +1958,7 @@ export class LedgerService {
                         journals: {
                             select: {
                                 status: true,
+                                paymentLedgerId: true,
                                 journalHead: {
                                     select: {
                                         name: true,
@@ -1977,6 +2036,7 @@ export class LedgerService {
         };
 
         for (const voucher of vouchers) {
+            if (!inBookPeriod(voucher.voucherDate)) continue;
             const displayLines = voucher.entries.filter(entry =>
                 fundIds.has(entry.ledgerId) &&
                 isEligibleBookEntry(entry.ledgerId, voucher.voucherType, voucher.journals)
@@ -2042,6 +2102,7 @@ export class LedgerService {
         }
 
         for (const journal of legacyJournals) {
+            if (!inBookPeriod(journal.journalDate)) continue;
             const inward = getJournalDirection(journal) === JournalDirection.INWARD;
             const amount = money(journal.amount);
 
@@ -2119,7 +2180,10 @@ export class LedgerService {
             const opening = money(
                 groupLedgers.reduce((sum, l) => sum + (openingByLedger.get(l.id) || 0), 0)
             );
-            const rows = groupLedgers.flatMap(l => buckets.get(l.id) || []);
+            const rows = groupLedgers.flatMap(l => buckets.get(l.id) || []).filter(movement => {
+                const raw = movement.row.transactionDate;
+                return raw ? inBookPeriod(new Date(raw)) : true;
+            });
             rows.sort((a, b) => a.sortAt - b.sortAt || a.voucherNo.localeCompare(b.voucherNo));
             let balance = opening;
             const voucherRows = rows.map((movement, index) => {
@@ -2284,10 +2348,7 @@ export class LedgerService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
+        if (!canAccessBranch(actor, branchId)) {
             throw new ApiError(
                 "You do not have access to this branch",
                 403
@@ -2330,6 +2391,10 @@ export class LedgerService {
                     );
                 }
 
+                if (startDate && endDate && startDate > endDate) {
+                    throw new ApiError("startDate cannot be after endDate", 400);
+                }
+
         const branch =
             await prisma.branch.findUnique({
                 where: {
@@ -2351,9 +2416,11 @@ export class LedgerService {
         if (fundCategory === "CASH" || fundCategory === "BANK") {
             let bookStartDate = startDate;
             let bookEndDate = endDate;
-            if (!bookStartDate && !bookEndDate) {
+            if (!bookStartDate) {
                 bookStartDate = parseDate("2025-04-01", "startDate");
                 bookStartDate.setHours(0, 0, 0, 0);
+            }
+            if (!bookEndDate) {
                 bookEndDate = parseDate("2026-03-31", "endDate");
                 bookEndDate.setHours(23, 59, 59, 999);
             }
@@ -3339,7 +3406,8 @@ export class LedgerService {
                                                         debit,
                                                         credit,
                                                         balance:
-                                                            row.runningBalance
+                                                            row.runningBalance,
+                                                        ...(row.rcm ? { rcm: row.rcm } : {})
                                                     };
                                                 })
                                         );
@@ -3440,10 +3508,7 @@ export class LedgerService {
             );
         }
 
-        const branchId =
-            actor.branchAccessType === "ALL"
-                ? query?.branchId
-                : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const startDate =
             query?.startDate
@@ -3472,6 +3537,8 @@ export class LedgerService {
                     };
                     const previousJournalWhere: Prisma.JournalWhereInput = {
                         status: "APPROVED",
+                        // No money moves in an automatic reverse-charge entry.
+                        rcmAccount: null,
                         ...(branchId && { branchId }),
                         journalDate: { lt: startDate }
                     };
@@ -3500,6 +3567,7 @@ export class LedgerService {
                             select: {
                                 amount: true,
                                 direction: true,
+                                ...journalGstFields,
                                 journalHead: { select: { type: true } }
                             }
                         })
@@ -3510,7 +3578,7 @@ export class LedgerService {
                         Number(previousTxnOut._sum.amount || 0);
 
                     for (const journal of previousJournals) {
-                        const amount = Number(journal.amount);
+                        const amount = journalPaidAmount(journal);
                         if (getJournalDirection(journal) === JournalDirection.INWARD) {
                             openingBalance += amount;
                         } else {
@@ -3567,6 +3635,8 @@ export class LedgerService {
 
                     status: "APPROVED",
 
+                    rcmAccount: null,
+
                     ...(branchId && {
                         branchId
                     }),
@@ -3588,6 +3658,7 @@ export class LedgerService {
                 select: {
                     amount: true,
                     direction: true,
+                    ...journalGstFields,
                     journalDate: true,
                     branch: { select: { name: true } },
                     journalHead: { select: { name: true, type: true } }
@@ -3738,7 +3809,7 @@ export class LedgerService {
 
         for (const journal of journals) {
 
-            const amount = Number(journal.amount);
+            const amount = journalPaidAmount(journal);
             ledgerRows.push({
 
                 date: journal.journalDate,
@@ -3880,10 +3951,7 @@ export class LedgerService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
+        if (!canAccessBranch(actor, branchId)) {
             throw new ApiError(
                 "You do not have access to this branch",
                 403
@@ -4244,6 +4312,53 @@ export class LedgerService {
         return txClient ? execute(txClient) : prisma.$transaction(execute);
     }
 
+    /**
+     * Reverse-charge invoices of an agency, by id. The agency ledger is charged only
+     * the value without GST; this tells the reader how that value was reached.
+     */
+    private static async getRcmInvoices(ledger: { category: LedgerType; agencyId: string | null }) {
+        const result = new Map<string, {
+            type: "SALE" | "PURCHASE";
+            invoiceTotal: number;
+            cgst: number;
+            sgst: number;
+            igst: number;
+            reverseGst: number;
+            netAmount: number;
+        }>();
+        if (!ledger.agencyId) return result;
+
+        const select = {
+            id: true,
+            grandTotal: true,
+            totalGSTAmount: true,
+            totalCGSTAmount: true,
+            totalSGSTAmount: true,
+            totalIGSTAmount: true
+        };
+        const [sales, purchases] = await Promise.all([
+            ledger.category === LedgerType.CUSTOMER
+                ? prisma.sale.findMany({ where: { agencyId: ledger.agencyId, isRcm: true }, select })
+                : [],
+            ledger.category === LedgerType.VENDOR
+                ? prisma.purchase.findMany({ where: { agencyId: ledger.agencyId, isRcm: true }, select })
+                : []
+        ]);
+
+        const add = (type: "SALE" | "PURCHASE", row: (typeof sales)[number]) => result.set(row.id, {
+            type,
+            invoiceTotal: money(row.grandTotal),
+            cgst: money(row.totalCGSTAmount),
+            sgst: money(row.totalSGSTAmount),
+            igst: money(row.totalIGSTAmount),
+            reverseGst: money(row.totalGSTAmount),
+            netAmount: money(Number(row.grandTotal) - Number(row.totalGSTAmount))
+        });
+        sales.forEach(row => add("SALE", row));
+        purchases.forEach(row => add("PURCHASE", row));
+        return result;
+    }
+
     static async getLedgerStatement(
         actor: any,
         ledgerId: string,
@@ -4320,11 +4435,7 @@ export class LedgerService {
 
         const selectedLedgerId = ledger.id;
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            ledger.branchId &&
-            ledger.branchId !== actor.branchId
-        ) {
+        if (ledger.branchId && !canAccessBranch(actor, ledger.branchId)) {
             throw new ApiError(
                 "You do not have access to this ledger",
                 403
@@ -4950,6 +5061,8 @@ export class LedgerService {
             statementLedgerIds.add(head.ledgerId);
         }
                 
+        const rcmInvoices = await this.getRcmInvoices(ledger);
+
         statementRows.push(...visibleEntries.map(entry => {
 
             const transaction =
@@ -5027,6 +5140,9 @@ export class LedgerService {
 
                 sourceId:
                     entry.voucher.sourceId,
+
+                rcm:
+                    rcmInvoices.get(String(entry.voucher.sourceId || "")) ?? null,
 
                 branch: entry.branch
                     ? {
@@ -5288,7 +5404,7 @@ export class LedgerService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId = actor.branchAccessType === "ALL" ? query?.branchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
         const groupCodes = query?.groupCode ? await this.getGroupCodesWithChildren(query.groupCode) : undefined;
 
         const ledgers = await prisma.ledger.findMany({
@@ -5462,7 +5578,7 @@ export class LedgerService {
             throw new ApiError("Ledger not found", 404);
         }
 
-        if (actor.branchAccessType !== "ALL" && ledger.branchId && ledger.branchId !== actor.branchId) {
+        if (ledger.branchId && !canAccessBranch(actor, ledger.branchId)) {
             throw new ApiError("You do not have access to this ledger", 403);
         }
 
@@ -5657,7 +5773,7 @@ export class LedgerService {
         });
     }
 
-    private static async getPaymentLedger(
+    static async getPaymentLedger(
         client: DbClient,
         branchId: string,
         paymentThrough?: PaymentType | null,
@@ -6066,11 +6182,10 @@ export class LedgerService {
             );
         }
 
-        const effectiveBranchId = actor.branchAccessType === "ALL"
-            ? payload.branchId
-            : actor.branchId;
+        const effectiveBranchId = resolveRequestedBranchId(actor, payload.branchId);
+        const branchWhere = branchIdFilter(actor, payload.branchId);
 
-        if (payload.all && actor.branchAccessType !== "ALL" && !effectiveBranchId) {
+        if (payload.all && actor.branchAccessType !== "ALL" && !actor.branchIds?.length && !actor.branchId) {
             throw new ApiError("Your user is not assigned to a branch", 400);
         }
 
@@ -6095,7 +6210,7 @@ export class LedgerService {
                     where: {
                         id: { in: requestedVoucherIds },
                         voucherType: { in: purchaseVoucherTypes },
-                        ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                        ...branchWhere
                     },
                     select: { sourceId: true }
                 });
@@ -6108,14 +6223,14 @@ export class LedgerService {
                         where: {
                             voucherNo: { in: requestedVoucherNos },
                             voucherType: { in: purchaseVoucherTypes },
-                            ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                            ...branchWhere
                         },
                         select: { sourceId: true }
                     }),
                     tx.purchase.findMany({
                         where: {
                             invoiceNo: { in: requestedVoucherNos },
-                            ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                            ...branchWhere
                         },
                         select: { id: true }
                     })
@@ -6127,7 +6242,7 @@ export class LedgerService {
             const purchases = await tx.purchase.findMany({
                 where: {
                     status: PurchaseStatus.APPROVED,
-                    ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+                    ...branchWhere,
                     ...(payload.all
                         ? {}
                         : { id: { in: [...selectedIds] } })
@@ -6236,9 +6351,8 @@ export class LedgerService {
     ) {
         if (!actor?.id) throw new ApiError("Unauthorized", 401);
 
-        const effectiveBranchId = actor.branchAccessType === "ALL"
-            ? payload.branchId
-            : actor.branchId;
+        const effectiveBranchId = resolveRequestedBranchId(actor, payload.branchId);
+        const branchWhere = branchIdFilter(actor, payload.branchId);
 
         const purchaseTypes = new Set<VoucherType>([
             VoucherType.PURCHASE,
@@ -6260,7 +6374,7 @@ export class LedgerService {
             const vouchers = await tx.voucher.findMany({
                 where: {
                     voucherType: { in: [...purchaseTypes] },
-                    ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                    ...branchWhere
                 },
                 select: {
                     id: true,
@@ -6380,9 +6494,8 @@ export class LedgerService {
         const requestedVoucherNos = [...new Set(
             (payload.voucherNos || []).map(String).map(value => value.trim()).filter(Boolean)
         )];
-        const effectiveBranchId = actor.branchAccessType === "ALL"
-            ? payload.branchId
-            : actor.branchId;
+        const effectiveBranchId = resolveRequestedBranchId(actor, payload.branchId);
+        const branchWhere = branchIdFilter(actor, payload.branchId);
 
         const groups = await prisma.ledgerGroup.findMany({
             select: { id: true, name: true, parentId: true, code: true }
@@ -6411,7 +6524,7 @@ export class LedgerService {
             where: {
                 isActive: true,
                 category: LedgerType.PURCHASE,
-                ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                ...branchWhere
             },
             include: {
                 group: true,
@@ -6512,7 +6625,7 @@ export class LedgerService {
         // Balance report and therefore exposed as a separate audit source.
         const pathPurchases = await prisma.purchase.findMany({
             where: {
-                ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+                ...branchWhere,
                 status: PurchaseStatus.APPROVED,
                 AND: [
                     { path: { not: null } },
@@ -6539,7 +6652,7 @@ export class LedgerService {
 
         const legacyPurchases = await prisma.purchase.findMany({
             where: {
-                ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+                ...branchWhere,
                 status: PurchaseStatus.APPROVED,
                 remarks: { contains: "[[TB_PURCHASE_SUBGROUPS:" }
             },
@@ -6570,7 +6683,7 @@ export class LedgerService {
 
         const notes = await prisma.debitCreditNote.findMany({
             where: {
-                ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+                ...branchWhere,
                 sourceType: DebitCreditNoteSourceType.PURCHASE,
                 status: DebitCreditNoteStatus.APPROVED,
                 categoryPath: { equals: path, mode: "insensitive" }
@@ -6604,7 +6717,7 @@ export class LedgerService {
             ? await prisma.purchase.findMany({
                 where: {
                     invoiceNo: { in: requestedVoucherNos },
-                    ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                    ...branchWhere
                 },
                 select: { id: true, invoiceNo: true, status: true, branchId: true }
             })
@@ -6614,7 +6727,7 @@ export class LedgerService {
                 where: {
                     voucherNo: { in: requestedVoucherNos },
                     voucherType: { in: [VoucherType.PURCHASE, VoucherType.IGST_PURCHASE, VoucherType.GST_PURCHASE, VoucherType.CST_PURCHASE, VoucherType.DISCOUNT_PURCHASE, VoucherType.HIGH_SEAS_PURCHASE, VoucherType.IMPORT_PURCHASE, VoucherType.VAT_PURCHASE, VoucherType.INTEREST_SAUNDRY_CREDITORS] },
-                    ...(effectiveBranchId ? { branchId: effectiveBranchId } : {})
+                    ...branchWhere
                 },
                 select: { id: true, voucherNo: true, sourceId: true, voucherType: true }
             })
@@ -6768,7 +6881,7 @@ export class LedgerService {
         ]);
     }
 
-    private static async getInputGstLedger(client: DbClient, branchId: string, taxKind: TaxKind) {
+    static async getInputGstLedger(client: DbClient, branchId: string, taxKind: TaxKind) {
         const branchCode = await this.getBranchCode(client, branchId);
 
         return this.getOrCreateLedger(client, {
@@ -6782,7 +6895,7 @@ export class LedgerService {
         });
     }
 
-    private static async getOutputGstLedger(client: DbClient, branchId: string, taxKind: TaxKind) {
+    static async getOutputGstLedger(client: DbClient, branchId: string, taxKind: TaxKind) {
         const branchCode = await this.getBranchCode(client, branchId);
 
         return this.getOrCreateLedger(client, {
@@ -6919,7 +7032,13 @@ export class LedgerService {
             : null;
 
         const assetPurchase = assetOrder?.orderType === "ASSET";
-        const vendorAmount = Number(purchase.grandTotal);
+        const isRcm =
+            Boolean(purchase.isRcm) ||
+            purchase.voucherType === VoucherType.RCM_PURCHASE;
+        const gstTotal = Number(purchase.totalGSTAmount);
+        const vendorAmount = isRcm
+            ? money(Number(purchase.grandTotal) - gstTotal)
+            : Number(purchase.grandTotal);
         const assetDebits: VoucherEntryPayload[] = [];
         if (assetPurchase) {
             const assetItems = await tx.purchaseItem.findMany({
@@ -6968,7 +7087,7 @@ export class LedgerService {
 
         for (const tax of taxes) {
 
-            if (money(tax.amount) <= 0) continue;
+            if (isRcm || money(tax.amount) <= 0) continue;
 
             const gstLedger =
                 await this.getInputGstLedger(
@@ -7151,9 +7270,11 @@ export class LedgerService {
             { taxKind: "IGST" as TaxKind, amount: Number(sale.totalIGSTAmount) }
         ];
 
+        // Reverse charge: the customer owes only the value without GST. The GST is
+        // posted separately to the RCM ledgers (RcmService).
         for (const tax of taxes) {
 
-            if (tax.amount <= 0) continue;
+            if (sale.isRcm || tax.amount <= 0) continue;
 
             const gstLedger =
                 await this.getOutputGstLedger(
@@ -7172,7 +7293,9 @@ export class LedgerService {
             });
         }
 
-        const customerAmount = Number(sale.grandTotal);
+        const customerAmount = sale.isRcm
+            ? money(Number(sale.grandTotal) - Number(sale.totalGSTAmount))
+            : Number(sale.grandTotal);
         const assetCredits: VoucherEntryPayload[] = [];
         if (assetSale) {
             const assetItems = await tx.salesItem.findMany({
@@ -7918,10 +8041,7 @@ export class LedgerService {
             );
         }
 
-        const branchId =
-            actor.branchAccessType === "ALL"
-                ? query?.branchId
-                : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const startDate =
             query?.startDate

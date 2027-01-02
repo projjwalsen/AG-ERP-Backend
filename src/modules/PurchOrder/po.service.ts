@@ -7,6 +7,7 @@ import {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess, branchIdFilter } from "../../core/branchAccess.util";
 import { RBACService } from "../rbac/rbac.service";
 import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
@@ -51,7 +52,7 @@ type CreatePurchaseOrderPayload = {
     items: PurchaseOrderItemPayload[];
 };
 
-type ListPurchaseOrderQuery = {
+export type ListPurchaseOrderQuery = {
     page?: number;
     limit?: number;
 
@@ -61,6 +62,9 @@ type ListPurchaseOrderQuery = {
     status?: PurchaseOrderStatus;
 
     search?: string;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 type CreatePurchaseFromOrderPayload = {
@@ -217,7 +221,7 @@ export class PurchaseOrderService {
 
     private static async ensurePermission(
         actor: any,
-        permission: string
+        permission: string | string[]
     ) {
 
         if (!actor?.id) {
@@ -251,15 +255,7 @@ export class PurchaseOrderService {
         branchId: string
     ) {
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
-            throw new ApiError(
-                "You do not have access to this branch",
-                403
-            );
-        }
+        assertBranchAccess(actor, branchId, "You do not have access to this branch");
     }
 
 
@@ -409,6 +405,13 @@ export class PurchaseOrderService {
                     );
                 }
 
+                if (gstPercent < 0) {
+                    throw new ApiError(
+                        `GST % cannot be negative for item ${index + 1}`,
+                        400
+                    );
+                }
+
                 if (
                     !item.unit ||
                     !Object.values(ProductUnit)
@@ -454,7 +457,7 @@ export class PurchaseOrderService {
 
         await this.ensurePermission(
             actor,
-            "PURCHASE:WRITE"
+            "PURCHASE_ORDER:WRITE"
         );
 
         if (
@@ -715,7 +718,7 @@ export class PurchaseOrderService {
 
         await this.ensurePermission(
             actor,
-            "PURCHASE:APPROVE"
+            "PURCHASE_ORDER:APPROVE"
         );
 
         return prisma.$transaction(
@@ -809,7 +812,7 @@ export class PurchaseOrderService {
 
         await this.ensurePermission(
             actor,
-            "PURCHASE:APPROVE"
+            "PURCHASE_ORDER:APPROVE"
         );
 
         const po =
@@ -887,7 +890,7 @@ export class PurchaseOrderService {
 
         await this.ensurePermission(
             actor,
-            "PURCHASE:VIEW"
+            "PURCHASE_ORDER:VIEW"
         );
 
         const po =
@@ -926,42 +929,8 @@ export class PurchaseOrderService {
      * LIST
      * ======================================================== */
 
-    static async listPurchaseOrders(
-        actor: any,
-        query: ListPurchaseOrderQuery = {}
-    ) {
-
-        await this.ensurePermission(
-            actor,
-            "PURCHASE:VIEW"
-        );
-
-        if (!actor?.id) {
-            throw new ApiError(
-                "Unauthorized",
-                401
-            );
-        }
-
-        const page =
-            Math.max(
-                Number(query.page) || 1,
-                1
-            );
-
-        const limit =
-            Math.min(
-                Math.max(
-                    Number(query.limit) || 10,
-                    1
-                ),
-                100
-            );
-
-        const skip =
-            (page - 1) * limit;
-
-
+    /** Filters of the purchase order list. The KPI cards use the same ones. */
+    static listWhere(actor: any, query: ListPurchaseOrderQuery = {}) {
         const where:
             Prisma.PurchaseOrderWhereInput = {
 
@@ -973,6 +942,12 @@ export class PurchaseOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...((query.fromDate || query.toDate) && {
+                poDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
 
             ...(query.search && {
@@ -1005,18 +980,51 @@ export class PurchaseOrderService {
         };
 
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
+        Object.assign(where, branchIdFilter(actor, query.branchId));
 
-            where.branchId =
-                actor.branchId;
+        return where;
+    }
 
-        } else if (query.branchId) {
+    static async listPurchaseOrders(
+        actor: any,
+        query: ListPurchaseOrderQuery = {}
+    ) {
 
-            where.branchId =
-                query.branchId;
+        await this.ensurePermission(
+            actor,
+            ["PURCHASE_ORDER:VIEW", "PURCHASE:WRITE", "ADVANCE:WRITE"]
+        );
+
+        if (!actor?.id) {
+            throw new ApiError(
+                "Unauthorized",
+                401
+            );
         }
+
+        const page =
+            Math.max(
+                Number(query.page) || 1,
+                1
+            );
+
+        const limit =
+            Math.min(
+                Math.max(
+                    Number(query.limit) || 10,
+                    1
+                ),
+                100
+            );
+
+        const skip =
+            (page - 1) * limit;
+
+        const isExport =
+            Boolean(query.export);
+
+
+        const where = this.listWhere(actor, query);
 
 
         const [data, total] =
@@ -1033,8 +1041,7 @@ export class PurchaseOrderService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.purchaseOrder.count({
@@ -1279,7 +1286,7 @@ export class PurchaseOrderService {
 
     //     await this.ensurePermission(
     //         actor,
-    //         "PURCHASE:WRITE"
+    //         "PURCHASE_ORDER:WRITE"
     //     );
 
     //     /* ========================================================
@@ -1967,7 +1974,7 @@ export class PurchaseOrderService {
 
         await this.ensurePermission(
             actor,
-            "PURCHASE:VIEW"
+            "PURCHASE_ORDER:VIEW"
         );
 
         if (!actor?.id) {

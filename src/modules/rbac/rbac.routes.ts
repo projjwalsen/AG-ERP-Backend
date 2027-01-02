@@ -288,6 +288,11 @@ router.delete(
  */
 router.get(
     '/users/:userId/access',
+    // Everyone may read their own access; other users' access needs the module.
+    (req, res, next) =>
+        (req as any).user?.id === req.params.userId
+            ? next()
+            : checkPermission("ROLE:VIEW", "USER:VIEW")(req, res, next),
     rbacController.getUserRolesAndPermissions
 )
 

@@ -184,6 +184,13 @@ export class SalesToInvMapper {
         const sellerGSTIN =
             sale.branch?.gstin || "27AAKCA0034H1Z0";
 
+        // Reverse charge: the buyer pays the GST to the government, so it is taken
+        // off again and the invoice is payable without it.
+        const isRcm = Boolean(sale.isRcm);
+        const payable = isRcm
+            ? Math.round((Number(sale.grandTotal || 0) - Number(sale.totalGSTAmount || 0)) * 100) / 100
+            : sale.grandTotal;
+
         return {
             irn: sale.irn || "",
             ackNo: sale.ackNo || "",
@@ -240,8 +247,10 @@ export class SalesToInvMapper {
             totalQuantity,
             totalUnit,
             quantityTotals,
-            grandTotal: formatMoney(sale.grandTotal),
-            amountInWords: amountInWords(sale.grandTotal),
+            isRcm,
+            reverseGst: formatMoney(sale.totalGSTAmount),
+            grandTotal: formatMoney(payable),
+            amountInWords: amountInWords(payable),
 
             hasIGST,
             taxSummaryRows,

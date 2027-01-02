@@ -12,6 +12,8 @@ import {
     Prisma
 } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { branchIdFilter } from "../../core/branchAccess.util";
+import { getPurchaseRegisterSummary } from "../reports/register-summary";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
 import { InventoryService } from "../inventory/inventory.service";
@@ -19,6 +21,7 @@ import { ProductLedgerService } from "../accounting/productLedger/productLedger.
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { TransactionService } from "../transaction/transac.service";
 import { JournalService } from "../journal/journal.service";
+import { RcmService, readFlag } from "../rcm/rcm.service";
 import { buildPurchaseNarration } from "../../core/utils/narration";
 import {
     attachmentPublicMeta,
@@ -136,6 +139,7 @@ type createPurchasePayload = {
     invoiceNo: string;
     invoiceDate?: Date | string;
     voucherType?: VoucherType;
+    isRcm?: boolean | string | number | null;
     supplierInvoiceDate?: Date | string;
     otherReference?: string;
     remarks?: string;
@@ -200,6 +204,12 @@ export class PurchaseService {
             payload.voucherType ?? VoucherType.PURCHASE;
         const isRcmPurchase =
             voucherType === VoucherType.RCM_PURCHASE;
+        const isRcm =
+            payload.isRcm === true ||
+            payload.isRcm === "true" ||
+            payload.isRcm === 1 ||
+            payload.isRcm === "1" ||
+            isRcmPurchase;
 
         if (
             voucherType !== VoucherType.PURCHASE &&
@@ -613,6 +623,7 @@ export class PurchaseService {
 
         }
 
+        if (isRcm) await RcmService.assertAccountsExist(prisma);
 
         /** Create Purchase */
         const purchase = await prisma.purchase.create({
@@ -638,6 +649,8 @@ export class PurchaseService {
 
                 voucherType:
                     payload.voucherType ?? VoucherType.PURCHASE,
+
+                isRcm,
 
                 otherReference:
                     payload.otherReference,
@@ -746,6 +759,9 @@ export class PurchaseService {
         }
 
         await this.createTaxCompanionJournals(actor, finalPurchase, payload);
+        if (isRcm) {
+            await RcmService.sync(prisma, { type: "PURCHASE", id: finalPurchase.id }, actor.id);
+        }
         return finalPurchase;
     }
 
@@ -787,6 +803,9 @@ export class PurchaseService {
             voucherType?: VoucherType;
             path?: string;
             search?: string;
+            fromDate?: Date;
+            toDate?: Date;
+            export?: boolean;
         }
     ) {
         if(!actor?.id){
@@ -797,6 +816,7 @@ export class PurchaseService {
         const limit = query?.limit || 10;
 
         const skip = (page - 1) * limit;
+        const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
 
@@ -804,11 +824,15 @@ export class PurchaseService {
             ...(query?.status && {
                 status: query.status
             }),
-            ...(query?.branchId && {
-                branchId: query.branchId
-            }),
+            ...branchIdFilter(actor, query?.branchId),
             ...(query?.voucherType && {
                 voucherType: query.voucherType
+            }),
+            ...((query?.fromDate || query?.toDate) && {
+                invoiceDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
             ...(query?.path && {
                 path: {
@@ -842,7 +866,7 @@ export class PurchaseService {
             })
         }
         
-        const [purchases, total] = await Promise.all([
+        const [purchases, summary] = await Promise.all([
             prisma.purchase.findMany({
                 where,
                 include: {
@@ -850,7 +874,14 @@ export class PurchaseService {
                         select: {
                             id: true,
                             name: true,
-                            type: true
+                            type: true,
+                            gstin: true,
+                            panNo: true,
+                            addressLine1: true,
+                            addressLine2: true,
+                            city: true,
+                            state: true,
+                            pinCode: true
                         }
                     },
 
@@ -858,7 +889,12 @@ export class PurchaseService {
                         select: {
                             id: true,
                             name: true,
-                            code: true
+                            code: true,
+                            addressLine1: true,
+                            addressLine2: true,
+                            city: true,
+                            state: true,
+                            pinCode: true
                         }
                     },
                     createdBy: {
@@ -887,19 +923,25 @@ export class PurchaseService {
                                 }
                             },
                         }
-                    }
+                    },
+                    purchaseOrder: {
+                        select: {
+                            id: true,
+                            poNo: true
+                        }
+                    },
+                    transport: true
                 },
                 orderBy: {
                     createdAt: "desc"
                 },
-                skip,
-                take: limit
+                ...(isExport ? {} : { skip, take: limit })
             }),
 
-            prisma.purchase.count({
-                where
-            })
+            getPurchaseRegisterSummary(where)
         ]);
+
+        const total = summary.totalInvoices;
 
         return {
             data: purchases.map((purchase) => ({
@@ -942,6 +984,7 @@ export class PurchaseService {
                     )
                 }))
             })),
+            summary,
             meta: {
                 total,
                 page,
@@ -1023,7 +1066,7 @@ export class PurchaseService {
             advanceAdjustment: await TransactionService.describeInvoiceAdvance({
                 status: purchase.status,
                 applyAdvance: purchase.applyAdvance === true,
-                invoiceTotal: Number(purchase.grandTotal),
+                invoiceTotal: TransactionService.purchaseBillValue(purchase),
                 agencyId: purchase.agencyId,
                 branchId: purchase.branchId,
                 direction: TransactionDirection.OUTWARD,
@@ -1315,6 +1358,12 @@ export class PurchaseService {
         const grandTotal = money(subTotalAmount + totalGSTAmount + roundOffAmount);
         const tds = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TDS");
         const tcs = await this.resolveAssetPurchaseTds(payload, subTotalAmount, "TCS");
+        const isRcm =
+            payload.isRcm === true ||
+            payload.isRcm === "true" ||
+            payload.isRcm === 1 ||
+            payload.isRcm === "1";
+        if (isRcm) await RcmService.assertAccountsExist(prisma);
 
         const purchase = await prisma.purchase.create({
             data: {
@@ -1328,6 +1377,7 @@ export class PurchaseService {
                     ? new Date(payload.supplierInvoiceDate)
                     : undefined,
                 voucherType: VoucherType.PURCHASE,
+                isRcm,
                 otherReference: payload.otherReference,
                 subtotalAmount: subTotalAmount,
                 totalCGSTAmount,
@@ -1374,6 +1424,9 @@ export class PurchaseService {
             tcsAmount: tcs.amount,
             tcsCategoryId: tcs.categoryId
         });
+        if (isRcm) {
+            await RcmService.sync(prisma, { type: "PURCHASE", id: purchase.id }, actor.id);
+        }
 
         return purchase;
     }
@@ -1553,7 +1606,12 @@ export class PurchaseService {
             // STEP 3: Update Agency Outstanding (Race Safe)
             // ========================================================
 
-            const invoiceTotal = Number(lockedPurchase.grandTotal);
+            const isRcmPurchaseApproval =
+                Boolean(lockedPurchase.isRcm) ||
+                lockedPurchase.voucherType === VoucherType.RCM_PURCHASE;
+            const invoiceTotal = isRcmPurchaseApproval
+                ? Number(lockedPurchase.grandTotal) - Number(lockedPurchase.totalGSTAmount)
+                : Number(lockedPurchase.grandTotal);
 
             let existing =
                 await tx.agencyOutstanding.findUnique({
@@ -1661,6 +1719,9 @@ export class PurchaseService {
 
             const voucher = await LedgerService.postPurchaseApproval(tx, lockedPurchase.id);
             await this.showAssetPurchaseInJournals(tx, lockedPurchase, voucher, actor);
+            if (isRcmPurchaseApproval) {
+                await RcmService.approve(tx, { type: "PURCHASE", id: lockedPurchase.id }, actor.id);
+            }
 
             return lockedPurchase;
         });
@@ -1787,7 +1848,7 @@ export class PurchaseService {
             throw new ApiError("Only pending purchase can be rejected", 400);
         }
 
-        return prisma.purchase.update({
+        const rejected = await prisma.purchase.update({
             where: {
                 id: purchaseId
             },
@@ -1798,6 +1859,10 @@ export class PurchaseService {
                 remarks
             }
         });
+
+        await RcmService.reject(prisma, { type: "PURCHASE", id: purchaseId }, actor.id);
+
+        return rejected;
     }
 
     static async updatePurchase(
@@ -2059,6 +2124,10 @@ export class PurchaseService {
                         existingPurchase.voucherType ??
                         VoucherType.PURCHASE,
 
+                    ...(payload.isRcm !== undefined
+                        ? { isRcm: readFlag(payload.isRcm) }
+                        : {}),
+
                     otherReference:
                         payload.otherReference,
 
@@ -2243,6 +2312,9 @@ export class PurchaseService {
                     data: itemsData
                 });
             }
+
+            // The amounts, the date or the tick may have changed.
+            await RcmService.sync(tx, { type: "PURCHASE", id: purchaseId }, actor.id);
 
             return tx.purchase.findUnique({
                 where: {

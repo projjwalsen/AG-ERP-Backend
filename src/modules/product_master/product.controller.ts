@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { ProductService } from "./product.service";
-import { ExcelService } from "../../core/utils/export.service";
 import { productColumns } from "../exports/products.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
 
 export const createProduct = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -9,13 +9,15 @@ export const createProduct = async (req: Request, res: Response, next: NextFunct
         const {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
+            branchIds, branches, branchId
         } = req.body;
 
         const product = await ProductService.createProduct(actor, {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit
+            operationalUnit, minimumStockKG, openingStockKG, sellPricePerUnit,
+            branchIds, branches, branchId
         });
 
         return res.status(201).json({
@@ -31,10 +33,10 @@ export const createProduct = async (req: Request, res: Response, next: NextFunct
 export const getAllProducts = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;
-        const { category, search, productName } = (req as any).query;
+        const { category, search, productName, branchId } = (req as any).query;
         const page     = parseInt(req.query.page as string)     || 1;
         const limit    = parseInt(req.query.limit as string)    || 10;
-        const isExport = (req.query.export as string) === "true" || false;
+        const isExport = isExportQuery(req.query.export);
 
         const result = await ProductService.getAllProducts(actor, { 
             search: search as string ,
@@ -42,29 +44,22 @@ export const getAllProducts = async (req: Request, res: Response, next: NextFunc
             category: category as string,
             page,
             limit,
-            export: isExport
+            export: isExport,
+            branchId: branchId as string | undefined
         });
 
         if(isExport) {
-             return await ExcelService.export(
-                (res as any),
-                {
+             return exportModuleList(res, {
                     filename: `products_${Date.now()}`,
-
                     sheetName: "Products",
-
                     title: "PRODUCTS",
-
                     columns: productColumns,
-
                     data: result.data,
-
                     filters: {
-                        search,
-                        category
+                        Search: search,
+                        Category: category
                     }
-                }
-            );
+                });
         }
 
         return res.status(200).json({
@@ -105,13 +100,15 @@ export const updateProduct = async (req: Request, res: Response, next: NextFunct
         const {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG
+            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG,
+            branchIds, branches, branchId
         } = req.body;
 
         const product = await ProductService.updateProduct(actor, productId, {
             name, category, description, disclaimer,
             hsnNo, applicableGST, baseUnit, density, productType, usageType,
-            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG
+            operationalUnit, minimumStockKG, sellPricePerUnit, openingStockKG,
+            branchIds, branches, branchId
         });
 
         return res.status(200).json({
@@ -148,7 +145,9 @@ export const getActiveProducts = async (req: Request, res: Response, next: NextF
     try {
         const actor = (req as any).user;
 
-        const products = await ProductService.getActiveProducts(actor);
+        const products = await ProductService.getActiveProducts(actor, {
+            branchId: req.query.branchId as string | undefined
+        });
 
         return res.status(200).json({
             success: true,

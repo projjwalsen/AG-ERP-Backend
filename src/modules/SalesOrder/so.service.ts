@@ -7,6 +7,7 @@ import {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess, branchIdFilter } from "../../core/branchAccess.util";
 import { RBACService } from "../rbac/rbac.service";
 import { SalesOrderRenderer } from "../../core/utils/SORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
@@ -50,7 +51,7 @@ type CreateSalesOrderPayload = {
     items: SalesOrderItemPayload[];
 };
 
-type ListSalesOrderQuery = {
+export type ListSalesOrderQuery = {
     page?: number;
     limit?: number;
 
@@ -60,6 +61,9 @@ type ListSalesOrderQuery = {
     status?: SalesOrderStatus;
 
     search?: string;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 /* ============================================================
@@ -173,7 +177,7 @@ export class SalesOrderService {
 
     private static async ensurePermission(
         actor: any,
-        permission: string
+        permission: string | string[]
     ) {
 
         if (!actor?.id) {
@@ -207,15 +211,7 @@ export class SalesOrderService {
         branchId: string
     ) {
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
-            throw new ApiError(
-                "You do not have access to this branch",
-                403
-            );
-        }
+        assertBranchAccess(actor, branchId, "You do not have access to this branch");
     }
 
 
@@ -365,6 +361,13 @@ export class SalesOrderService {
                     );
                 }
 
+                if (gstPercent < 0) {
+                    throw new ApiError(
+                        `GST % cannot be negative for item ${index + 1}`,
+                        400
+                    );
+                }
+
                 if (
                     !item.unit ||
                     !Object.values(ProductUnit)
@@ -410,7 +413,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:WRITE"
+            "SALES_ORDER:WRITE"
         );
 
         if (
@@ -671,7 +674,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "SALES_ORDER:APPROVE"
         );
 
         return prisma.$transaction(
@@ -765,7 +768,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "SALES_ORDER:APPROVE"
         );
 
         const so =
@@ -843,7 +846,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:VIEW"
+            "SALES_ORDER:VIEW"
         );
 
         const so =
@@ -882,42 +885,8 @@ export class SalesOrderService {
      * LIST
      * ======================================================== */
 
-    static async listSalesOrders(
-        actor: any,
-        query: ListSalesOrderQuery = {}
-    ) {
-
-        await this.ensurePermission(
-            actor,
-            "SALE:VIEW"
-        );
-
-        if (!actor?.id) {
-            throw new ApiError(
-                "Unauthorized",
-                401
-            );
-        }
-
-        const page =
-            Math.max(
-                Number(query.page) || 1,
-                1
-            );
-
-        const limit =
-            Math.min(
-                Math.max(
-                    Number(query.limit) || 10,
-                    1
-                ),
-                100
-            );
-
-        const skip =
-            (page - 1) * limit;
-
-
+    /** Filters of the sales order list. The KPI cards use the same ones. */
+    static listWhere(actor: any, query: ListSalesOrderQuery = {}) {
         const where:
             Prisma.SalesOrderWhereInput = {
 
@@ -929,6 +898,12 @@ export class SalesOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...((query.fromDate || query.toDate) && {
+                soDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             }),
 
             ...(query.search && {
@@ -961,18 +936,51 @@ export class SalesOrderService {
         };
 
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
+        Object.assign(where, branchIdFilter(actor, query.branchId));
 
-            where.branchId =
-                actor.branchId;
+        return where;
+    }
 
-        } else if (query.branchId) {
+    static async listSalesOrders(
+        actor: any,
+        query: ListSalesOrderQuery = {}
+    ) {
 
-            where.branchId =
-                query.branchId;
+        await this.ensurePermission(
+            actor,
+            ["SALES_ORDER:VIEW", "SALE:WRITE", "ADVANCE:WRITE"]
+        );
+
+        if (!actor?.id) {
+            throw new ApiError(
+                "Unauthorized",
+                401
+            );
         }
+
+        const page =
+            Math.max(
+                Number(query.page) || 1,
+                1
+            );
+
+        const limit =
+            Math.min(
+                Math.max(
+                    Number(query.limit) || 10,
+                    1
+                ),
+                100
+            );
+
+        const skip =
+            (page - 1) * limit;
+
+        const isExport =
+            Boolean(query.export);
+
+
+        const where = this.listWhere(actor, query);
 
 
         const [data, total] =
@@ -989,8 +997,7 @@ export class SalesOrderService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.salesOrder.count({
@@ -1493,7 +1500,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:VIEW"
+            "SALES_ORDER:VIEW"
         );
 
         if (!actor?.id) {

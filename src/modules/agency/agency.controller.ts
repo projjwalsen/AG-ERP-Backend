@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { AgencyService } from "./agency.service";
-import { ExcelService } from "../../core/utils/export.service";
 import { agencyExportColumns } from "../exports/agency.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
 
 export const createAgency = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -41,11 +41,12 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
 
         const page  = parseInt(req.query.page as string)  || 1;
         const limit = parseInt(req.query.limit as string) || 100;
-        const isExport = (req.query.export as string) === "true" || false;
+        const isExport = isExportQuery(req.query.export);
         const result = await AgencyService.getAllAgencies(actor, {
             search: req.query.search as string | undefined,
             type: req.query.type as any,
             branch: req.query.branch as string | undefined,
+            branchId: req.query.branchId as string | undefined,
             page,
             limit,
             export: isExport
@@ -57,8 +58,7 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                 agency => {
                     const branchRows = agency.branches.length > 0
                         ? agency.branches.map(
-                        branch => ({
-                            agencyName:
+                        branch => ({                            agencyName:
                                 agency.name,
 
                             type:
@@ -88,11 +88,19 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                             branchCode:
                                 branch.branch.code,
 
+                            // Opening balances live on the party ledgers.
                             openingBalance:
-                                Number(branch.openingBalance),
+                                Number(branch.openingBalance) ||
+                                agency.ledger
+                                    .filter(ledger => ledger.branchId === branch.branchId)
+                                    .reduce((sum, ledger) =>
+                                        sum + Number(ledger.openingDebit || 0) - Number(ledger.openingCredit || 0), 0),
 
                             isActive:
-                                agency.isActive
+                                agency.isActive,
+
+                            createdAt:
+                                agency.createdAt
                         })
                         )
                         : agency.ledger.map(
@@ -110,7 +118,8 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                                 openingBalance:
                                     Number(ledger.openingDebit || 0) -
                                     Number(ledger.openingCredit || 0),
-                                isActive: agency.isActive
+                                isActive: agency.isActive,
+                                createdAt: agency.createdAt
                             })
                         );
 
@@ -128,26 +137,24 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                             branchName: "",
                             branchCode: "",
                             openingBalance: 0,
-                            isActive: agency.isActive
+                            isActive: agency.isActive,
+                            createdAt: agency.createdAt
                         }];
                 }
             );
 
-            return ExcelService.export(
-                res,
-                {
-                    filename: "agencies",
-
-                    title: "AGENCIES",
-
-                    sheetName: "Agencies",
-
-                    columns:
-                        agencyExportColumns,
-
-                    data: rows
+            return exportModuleList(res, {
+                filename: `agencies_${Date.now()}`,
+                title: "AGENCIES",
+                sheetName: "Agencies",
+                columns: agencyExportColumns,
+                data: rows,
+                filters: {
+                    Search: req.query.search,
+                    Type: req.query.type,
+                    Branch: req.query.branch
                 }
-            );
+            });
         }
 
         return res.status(200).json({

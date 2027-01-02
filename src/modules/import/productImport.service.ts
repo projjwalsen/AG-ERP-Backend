@@ -1,3 +1,4 @@
+import { resolveAssignmentBranchIds } from "../branch/master-branch";
 import { Express } from "express";
 import pLimit from "p-limit";
 
@@ -38,20 +39,8 @@ export class ProductMasterImportService {
 
         const branch =
             await prisma.branch.findFirst({
-
-                where: {
-
-                    isActive: true
-
-                },
-
-                select: {
-
-                    id: true,
-                    name: true
-
-                }
-
+                where: { id: { in: await resolveAssignmentBranchIds(prisma) } },
+                select: { id: true, name: true }
             });
 
         if (!branch) {

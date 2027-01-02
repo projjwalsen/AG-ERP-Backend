@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import { DebitCreditNoteService } from "./debitCreditNote.service";
 import { DebitCreditNoteSourceType } from "@prisma/client";
+import { debitCreditNoteExportColumns } from "../exports/debit-credit-note.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 const actor = (req: Request) => (req as any).user;
 
@@ -90,6 +93,9 @@ export const updateNote = async (req: Request, res: Response, next: NextFunction
 
 export const listNotes = async (req: Request, res: Response, next: NextFunction) => {
     try {
+        const fromDate = req.query.fromDate ? String(req.query.fromDate) : undefined;
+        const toDate = req.query.toDate ? String(req.query.toDate) : undefined;
+        const dateRange = parseISTDateRange(fromDate, toDate);
         const notes = await DebitCreditNoteService.listNotes(actor(req), {
             page:
                 Number(req.query.page) || 1,
@@ -121,8 +127,33 @@ export const listNotes = async (req: Request, res: Response, next: NextFunction)
             search:
                 req.query.search
                     ? String(req.query.search)
-                    : undefined
+                    : undefined,
+
+            ...dateRange,
+            export:
+                isExportQuery(req.query.export)
         });
+
+        if (isExportQuery(req.query.export)) {
+            return exportModuleList(res, {
+                filename: `debit_credit_notes_${Date.now()}`,
+                title: "DEBIT / CREDIT NOTES",
+                sheetName: "Dr Cr Notes",
+                columns: debitCreditNoteExportColumns,
+                data: notes.data,
+                filters: {
+                    Search: req.query.search,
+                    Type: req.query.type,
+                    Status: req.query.status,
+                    Source: req.query.sourceType,
+                    Agency: req.query.agencyId,
+                    Branch: req.query.branchId,
+                    "From Date": fromDate,
+                    "To Date": toDate
+                },
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined
+            });
+        }
 
         return res.status(200).json({
             success: true,

@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { TransactionService } from './transac.service';
-import { ExcelService } from '../../core/utils/export.service';
 import { transactionColumns } from '../exports/transaction.export';
+import { exportModuleList, formatExportPeriod, isExportQuery } from '../exports/export-meta';
 
 
 export const createTransaction = async (req: Request, res: Response, next: NextFunction) => {
@@ -131,8 +131,11 @@ export const getAllTransactions = async (req: Request, res: Response, next: Next
             settlementType,
             search,
             suspenseAccount,
+            paymentMode,
+            fromDate,
+            toDate,
         } = (req as any).query;
-        const isExport = (req.query.export as string) === "true" || false;
+        const isExport = isExportQuery(req.query.export);
 
         const transactions = await TransactionService.getAllTransactions(actor, {
             page: Number(page) || 1,
@@ -144,25 +147,32 @@ export const getAllTransactions = async (req: Request, res: Response, next: Next
             settlementType,
             search,
             suspenseAccount,
+            paymentMode,
+            fromDate,
+            toDate,
             export: isExport
         });
 
         if (isExport) {
-
-            return ExcelService.export(
-                res,
-                {
-                    filename: `transactions_${Date.now()}`,
-
-                    title: "TRANSACTIONS",
-
-                    sheetName: "Transactions",
-
-                    columns: transactionColumns,
-
-                    data: transactions.data
+            return exportModuleList(res, {
+                filename: `transactions_${Date.now()}`,
+                title: "TRANSACTIONS",
+                sheetName: "Transactions",
+                columns: transactionColumns,
+                data: transactions.data,
+                period: formatExportPeriod(fromDate, toDate),
+                filters: {
+                    Search: search,
+                    Status: status,
+                    Direction: direction,
+                    "Settlement Type": settlementType,
+                    "Payment Mode": paymentMode,
+                    Branch: branchId,
+                    Agency: agencyId,
+                    "From Date": fromDate,
+                    "To Date": toDate
                 }
-            );
+            });
         }
 
         return res.status(200).json({
@@ -395,6 +405,37 @@ export const getOutstandingInvoices = async (
         next(err);
     }
 
+};
+
+export const getRevenueTransactions = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const actor = (req as any).user;
+        const { page, limit, branchId, fromDate, toDate, search } = req.query as any;
+        const isExport = isExportQuery(req.query.export);
+        const result = await TransactionService.getRevenueTransactions(actor, {
+            page: Number(page) || 1,
+            limit: Number(limit) || 10,
+            branchId,
+            fromDate,
+            toDate,
+            search,
+            export: isExport
+        });
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `inward_revenue_transactions_${Date.now()}`,
+                title: "INWARD REVENUE TRANSACTIONS",
+                sheetName: "Revenue Transactions",
+                columns: transactionColumns,
+                data: result.data,
+                period: formatExportPeriod(fromDate, toDate),
+                filters: { Search: search, Direction: "INWARD", Status: "APPROVED", Branch: branchId, "From Date": fromDate, "To Date": toDate }
+            });
+        }
+        return res.status(200).json({ success: true, message: "Inward revenue transactions retrieved successfully", data: result });
+    } catch (error) {
+        next(error);
+    }
 };
 
 

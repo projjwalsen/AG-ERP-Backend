@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as InventoryController from "./inventory.controller";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 
 const router = Router();
 
@@ -47,6 +48,7 @@ router.use(authMiddleware);
  */
 router.get(
     "/batches",
+    checkModuleAccess(...LOOKUP_MODULES.batches),
     InventoryController.getAvailableBatches
 );
 
@@ -58,7 +60,7 @@ router.get(
  *     tags:
  *       - Inventory
  *     summary: Get all inventory batches
- *     description: Paginated inventory batch listing with filters
+ *     description: Paginated inventory batch listing with filters. Branch scope is enforced for restricted users.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -76,6 +78,7 @@ router.get(
  *         name: branchId
  *         schema:
  *           type: string
+ *         description: Optional branch filter. Omit for all accessible branches; restricted users are forced to their assigned branch.
  *
  *       - in: query
  *         name: productId
@@ -99,6 +102,7 @@ router.get(
 
 router.get(
     "/batches/all",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getAllInventoryBatches
 );
 
@@ -152,6 +156,12 @@ router.get(
  *         description: Filter by product ID
  *
  *       - in: query
+ *         name: branchId
+ *         schema:
+ *           type: string
+ *         description: Filter product-wise stock and summary KPIs by branch. Omit for all accessible branches.
+ *
+ *       - in: query
  *         name: search
  *         schema:
  *           type: string
@@ -179,6 +189,15 @@ router.get(
  *                   type: object
  *
  *                   properties:
+ *                     summary:
+ *                       type: object
+ *                       properties:
+ *                         totalProducts:
+ *                           type: integer
+ *                         inventoryValue:
+ *                           type: number
+ *                         activeInStockProducts:
+ *                           type: integer
  *                     data:
  *                       type: array
  *
@@ -246,6 +265,7 @@ router.get(
 
 router.get(
     "/summary",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getBranchInventorySummary
 );
 
@@ -287,6 +307,7 @@ router.get(
 
 router.get(
     "/product/:productId/batch-history",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getProductBatchWiseHistory
 )
 

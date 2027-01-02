@@ -1,6 +1,9 @@
+import { restrictedBranchId, restrictedBranchIds, restrictedBranchWhere } from "../../core/branchScope";
+import { branchIdFilter } from "../../core/branchAccess.util";
 import { DebitCreditNoteSourceType, DebitCreditNoteStatus, DebitCreditNoteType, EntryType, JournalDirection, JournalStatus, LedgerNature, LedgerType, OutstandingType, PaymentMode, PaymentType, ProductUnit, PurchaseStatus, SalesStatus, SettlementType, TransactionDirection, TransactionStatus, VoucherType } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertPositiveDensity } from "../../core/utils/density.utils";
 import { AgencyImportDTO, ExcelRowDTO, GroupedVoucherDTO, JournalImportDTO, ParsedAddressDTO, ProductImportDTO } from "../../core/dto/dto";
 import { AgencyType } from "@prisma/client";
 import { LocationService } from "../meta/meta.loc.service";
@@ -23,6 +26,7 @@ import {
     normalizeImportedTransactionType,
     singleSidedImportAmount
 } from "./transaction-import.utils";
+import { assignImportedAgency, assignImportedProduct } from "../branch/master-branch";
 
 export type JournalImportCache = {
     groups: Map<string, Promise<any>>;
@@ -202,7 +206,7 @@ export class ImportResolver {
             .toUpperCase();
 
         const branch = await prisma.branch.findFirst({
-            where: actor?.branchId ? { id: actor.branchId, isActive: true } : { isActive: true },
+            where: { ...restrictedBranchWhere(), isActive: true },
             orderBy: { createdAt: "asc" }
         });
         if (!branch) throw new ApiError("No active branch found", 400);
@@ -432,7 +436,7 @@ export class ImportResolver {
 
         const branch = await prisma.branch.findFirst({
             where: actor?.branchId
-                ? { id: actor.branchId, isActive: true }
+                ? { ...restrictedBranchWhere(), isActive: true }
                 : { isActive: true },
             orderBy: { createdAt: "asc" }
         });
@@ -822,7 +826,7 @@ export class ImportResolver {
      * The lookup is intentionally case-insensitive and idempotent so a
      * repeated import reuses the same product instead of creating another.
      */
-    static async ensureScrapDrumsProduct() {
+    static async ensureScrapDrumsProduct(branchId?: string) {
         const cacheKey = "SCRAP DRUM";
 
         if (this.productCache.has(cacheKey)) {
@@ -863,6 +867,7 @@ export class ImportResolver {
             }
         });
 
+        await assignImportedProduct(prisma, product.id, branchId);
         this.productCache.set(cacheKey, product);
         return product;
     }
@@ -1026,6 +1031,7 @@ export class ImportResolver {
                     type: dto.type
                 }
             });
+        await assignImportedAgency(prisma, resolvedAgency);
 
         if (dto.openingBalance != null || dto.openingBalanceDebit != null || dto.openingBalanceCredit != null) {
             const ledgerCategories = dto.type === AgencyType.VENDOR
@@ -1117,7 +1123,7 @@ export class ImportResolver {
 
     }
 
-    static async resolveOrCreateAgency(dto: GroupedVoucherDTO, type: AgencyType) {
+    static async resolveOrCreateAgency(dto: GroupedVoucherDTO, type: AgencyType, branchId?: string) {
 
         const cacheKey =
             dto.agencyGSTIN?.trim()
@@ -1326,6 +1332,10 @@ export class ImportResolver {
 
         }
 
+        if (created) {
+            await assignImportedAgency(prisma, created, branchId);
+        }
+
         this.agencyCache.set(
             cacheKey!,
             created
@@ -1340,6 +1350,26 @@ export class ImportResolver {
         dto: GroupedVoucherDTO,
         createIfMissing = true
     ) {
+        // A single-branch user always imports into their own branch.
+        const ownBranchId = restrictedBranchId();
+        if (ownBranchId) {
+            return prisma.branch.findUniqueOrThrow({ where: { id: ownBranchId } });
+        }
+        const ownBranchIds = restrictedBranchIds();
+        if (ownBranchIds.length > 1) {
+            if (!dto.branchName?.trim()) {
+                throw new ApiError("Branch missing in Excel.", 400);
+            }
+            const branch = await prisma.branch.findFirst({
+                where: {
+                    id: { in: ownBranchIds },
+                    isActive: true,
+                    name: { equals: dto.branchName.trim(), mode: "insensitive" },
+                },
+            });
+            if (!branch) throw new ApiError("You do not have access to this branch", 403);
+            return branch;
+        }
 
         if (!dto.branchName?.trim()) {
             throw new ApiError(
@@ -1502,11 +1532,12 @@ export class ImportResolver {
     }
 
     static async resolveProduct(
-        dto: ExcelRowDTO
+        dto: ExcelRowDTO,
+        branchId?: string
     ) {
 
         if (this.isScrapDrumsProduct(dto.particulars)) {
-            return this.ensureScrapDrumsProduct();
+            return this.ensureScrapDrumsProduct(branchId);
         }
 
         const normalizedName =
@@ -1586,6 +1617,7 @@ export class ImportResolver {
                     sellPricePerUnit: Number(dto.rate || 0)
                 }
             });
+            await assignImportedProduct(prisma, product.id, branchId);
         }
 
         this.productCache.set(
@@ -1614,6 +1646,8 @@ export class ImportResolver {
         branchId: string,
         dto: ProductImportDTO
     ) {
+        // Validate before cache lookup so invalid repeated rows cannot be skipped.
+        const density = assertPositiveDensity(dto.density ?? 1);
 
         const normalizedName =
             this.normalizeProductMasterName(
@@ -1625,8 +1659,6 @@ export class ImportResolver {
         if (this.productCache.has(cacheKey)) {
             return this.productCache.get(cacheKey);
         }
-
-        const density = dto.density || 1;
 
         const hasOpeningBalance =
             dto.openingStockKG != null &&
@@ -1717,7 +1749,6 @@ export class ImportResolver {
                         }
 
                     });
-
             }
             else {
 
@@ -1760,6 +1791,8 @@ export class ImportResolver {
                         data: updateData
                     });
             }
+
+            await assignImportedProduct(tx, product.id, branchId);
 
             /*
             ==========================================
@@ -2023,7 +2056,8 @@ export class ImportResolver {
     }
 
     static async resolveOrCreateProduct(
-        dto: ExcelRowDTO
+        dto: ExcelRowDTO,
+        branchId?: string
     ) {
 
         const normalizedName =
@@ -2254,6 +2288,8 @@ export class ImportResolver {
                     }
 
                 });
+
+            await assignImportedProduct(prisma, created.id, branchId);
 
             this.productCache.set(
                 cacheKey,
@@ -2704,16 +2740,17 @@ export class ImportResolver {
                 .toUpperCase()
                 .includes("RCM PURCHASE");
 
-        const agency =
-            await this.resolveOrCreateAgency(
-                voucher,
-                AgencyType.VENDOR
-            );
-
         const branch = 
             await this.resolveOrCreateBranch(
                 voucher,
                 false
+            );
+
+        const agency =
+            await this.resolveOrCreateAgency(
+                voucher,
+                AgencyType.VENDOR,
+                branch?.id
             );
 
         const productRows = isRcmPurchase
@@ -2728,7 +2765,8 @@ export class ImportResolver {
             productRows.map(async row => {
                 const product = 
                     await this.resolveOrCreateProduct(
-                        row
+                        row,
+                        branch?.id
                     );
 
                 return {
@@ -2886,7 +2924,7 @@ export class ImportResolver {
 
         const branch = await prisma.branch.findFirst({
             where: actor?.branchId
-                ? { id: actor.branchId }
+                ? restrictedBranchWhere()
                 : { isActive: true },
             orderBy: { createdAt: "asc" }
         });
@@ -2911,6 +2949,7 @@ export class ImportResolver {
                     isActive: true
                 }
             });
+            await assignImportedAgency(prisma, agency, branch.id);
         }
 
         return prisma.sale.create({
@@ -2933,17 +2972,18 @@ export class ImportResolver {
         voucher: GroupedVoucherDTO
     ): Promise<any> {
 
+        const branch = await prisma.branch.findFirst({
+            // undefined leaves the id unfiltered for users with access to all branches.
+            where: { ...restrictedBranchWhere(), isActive: true },
+            orderBy: { createdAt: "asc" }
+        });
+
         const agency =
             await this.resolveOrCreateAgency(
                 voucher,
-                AgencyType.CLIENT
+                AgencyType.CLIENT,
+                branch?.id
             );
-
-        const branch = await prisma.branch.findFirst({
-            where: {
-                isActive: true
-            }
-        });
 
         if (!branch) {
             throw new ApiError(
@@ -2975,7 +3015,8 @@ export class ImportResolver {
 
             const product =
                 await this.resolveProduct(
-                    row
+                    row,
+                    branch.id
                 );
 
             const isScrapDrums = this.isScrapDrumsProduct(row.particulars);
@@ -3295,9 +3336,9 @@ export class ImportResolver {
     ) {
 
         const branch = await prisma.branch.findFirst({
-            where: {
-                isActive: true
-            }
+            // undefined leaves the id unfiltered for users with access to all branches.
+            where: { ...restrictedBranchWhere(), isActive: true },
+            orderBy: { createdAt: "asc" }
         });
 
         if (!branch) {
@@ -3549,7 +3590,7 @@ export class ImportResolver {
             if (agency) {
                 const branch = await prisma.branch.findFirst({
                     where: actor?.branchId
-                        ? { id: actor.branchId, isActive: true }
+                        ? { ...restrictedBranchWhere(), isActive: true }
                         : { isActive: true },
                     orderBy: { createdAt: "asc" }
                 });
@@ -4119,7 +4160,7 @@ export class ImportResolver {
             ? { id: linkedDocument.branchId }
             : await prisma.branch.findFirst({
                 where: actor?.branchId
-                    ? { id: actor.branchId, isActive: true }
+                    ? { ...restrictedBranchWhere(), isActive: true }
                     : { isActive: true },
                 orderBy: { createdAt: "asc" }
             });
@@ -4141,6 +4182,7 @@ export class ImportResolver {
                     type: agencyType
                 }
             });
+            await assignImportedAgency(prisma, createdAgency, branch.id);
             await prisma.$transaction(tx =>
                 LedgerService.ensureAgencyLedgers(
                     tx,
@@ -4412,7 +4454,7 @@ export class ImportResolver {
             ? { id: sale.branchId }
             : await prisma.branch.findFirst({
                 where: actor?.branchId
-                    ? { id: actor.branchId }
+                    ? restrictedBranchWhere()
                     : { isActive: true },
                 orderBy: { createdAt: "asc" }
             });
@@ -4809,9 +4851,7 @@ export class ImportResolver {
 
         const saleWhere: any = {
             status: SalesStatus.APPROVED,
-            ...(actor?.branchAccessType !== "ALL" && actor?.branchId
-                ? { branchId: actor.branchId }
-                : {})
+            ...branchIdFilter(actor)
         };
         const saleInclude = {
             agency: true,
@@ -4909,9 +4949,7 @@ export class ImportResolver {
         }
 
         const branch = await prisma.branch.findFirst({
-            where: actor?.branchAccessType === "ALL" || !actor?.branchId
-                ? { isActive: true }
-                : { id: actor.branchId, isActive: true },
+            where: { ...restrictedBranchWhere(), isActive: true },
             orderBy: { createdAt: "asc" }
         });
         if (!branch) {
@@ -4927,6 +4965,7 @@ export class ImportResolver {
             agency = await prisma.agency.create({
                 data: { name: partyName, type: AgencyType.CLIENT }
             });
+            await assignImportedAgency(prisma, agency, branch.id);
         } else if (agency.type === AgencyType.VENDOR) {
             agency = await prisma.agency.update({
                 where: { id: agency.id },
@@ -4985,9 +5024,7 @@ export class ImportResolver {
 
         const purchaseWhere = {
             status: PurchaseStatus.APPROVED,
-            ...(actor?.branchAccessType !== "ALL" && actor?.branchId
-                ? { branchId: actor.branchId }
-                : {})
+            ...branchIdFilter(actor)
         };
         const purchaseInclude = {
             agency: true,

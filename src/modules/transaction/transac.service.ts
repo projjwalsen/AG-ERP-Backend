@@ -1,9 +1,11 @@
-import { DebitCreditNoteStatus, DebitCreditNoteType, TransactionDirection, TransactionStatus, PaymentMode, PaymentType, OutstandingType, SettlementType, Prisma, SalesStatus, PurchaseStatus, Transaction, VoucherType, TransactionPaymentType, PurchaseOrderStatus, SalesOrderStatus } from "@prisma/client";
+import { DebitCreditNoteStatus, DebitCreditNoteType, TransactionDirection, TransactionStatus, PaymentMode, PaymentType, OutstandingType, SettlementType, Prisma, SalesStatus, PurchaseStatus, Transaction, VoucherType, TransactionPaymentType, Purchase, Sale, PurchaseOrderStatus, SalesOrderStatus } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess, branchIdFilter, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { prisma } from "../../config/db";
 import { randomUUID } from "crypto";
 import { RBACService } from "../rbac/rbac.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
 
 type TransactionPayload = {
     branchId: string;
@@ -119,7 +121,137 @@ type AgencyFIFOPreview = {
     invoices: InvoicePreview[];
 };
 
+/** Same rule as isAdvanceTransaction in the frontend. */
+export type TransactionListQuery = {
+    page?: number;
+    limit?: number;
+    branchId?: string;
+    agencyId?: string;
+    status?: TransactionStatus;
+    direction?: TransactionDirection;
+    settlementType?: SettlementType;
+    search?: string;
+    export?: boolean;
+    suspenseAccount?: boolean;
+    paymentMode?: string;
+    fromDate?: string;
+    toDate?: string;
+};
+
+export const ADVANCE_ENTRIES: Prisma.TransactionWhereInput = {
+    OR: [
+        { advanceRefNo: { not: null } },
+        { purchaseOrderId: { not: null } },
+        { salesOrderId: { not: null } },
+        { transactionNo: { startsWith: "APAY-" } },
+        { transactionNo: { startsWith: "ARCPT-" } },
+    ],
+};
+
 export class TransactionService {
+    static async getRevenueTransactions(
+        actor: any,
+        query?: { page?: number; limit?: number; branchId?: string; fromDate?: string; toDate?: string; search?: string; export?: boolean }
+    ) {
+        if (!actor?.id) throw new ApiError("Unauthorized", 401);
+        const page = Math.max(1, query?.page || 1);
+        const limit = Math.min(200, Math.max(1, query?.limit || 10));
+        const range = parseISTDateRange(query?.fromDate, query?.toDate);
+        const where: Prisma.TransactionWhereInput = {
+            status: TransactionStatus.APPROVED,
+            direction: TransactionDirection.INWARD,
+            ...branchIdFilter(actor, query?.branchId),
+            ...(range.fromDate || range.toDate ? { transactionDate: {
+                ...(range.fromDate ? { gte: range.fromDate } : {}),
+                ...(range.toDate ? { lte: range.toDate } : {})
+            } } : {})
+        };
+        const search = query?.search?.trim();
+        if (search) {
+            where.OR = [
+                { transactionNo: { contains: search, mode: "insensitive" } },
+                { transactionRefNo: { contains: search, mode: "insensitive" } },
+                { advanceRefNo: { contains: search, mode: "insensitive" } },
+                { referenceNo: { contains: search, mode: "insensitive" } },
+                { remarks: { contains: search, mode: "insensitive" } },
+                { agency: { name: { contains: search, mode: "insensitive" } } },
+                { thirdPartyAgency: { name: { contains: search, mode: "insensitive" } } },
+                { branch: { name: { contains: search, mode: "insensitive" } } },
+                { sale: { invoiceNo: { contains: search, mode: "insensitive" } } },
+                { purchase: { invoiceNo: { contains: search, mode: "insensitive" } } }
+            ];
+        }
+        const [rows, total, paymentGroups] = await Promise.all([
+            prisma.transaction.findMany({
+                where,
+                select: {
+                    id: true,
+                    transactionNo: true,
+                    advanceRefNo: true,
+                    status: true,
+                    direction: true,
+                    settlementType: true,
+                    suspenseAccount: true,
+                    amount: true,
+                    transactionDate: true,
+                    paymentMode: true,
+                    paymentThrough: true,
+                    transactionRefNo: true,
+                    referenceNo: true,
+                    remarks: true,
+                    createdAt: true,
+                    branch: { select: { id: true, name: true, code: true } },
+                    agency: { select: { id: true, name: true } },
+                    thirdPartyAgency: { select: { id: true, name: true } },
+                    sale: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                    purchase: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                    salesOrder: { select: { id: true, soNo: true, soDate: true } },
+                    purchaseOrder: { select: { id: true, poNo: true, poDate: true } },
+                    allocations: {
+                        select: {
+                            id: true,
+                            sourceType: true,
+                            allocatedAmount: true,
+                            sale: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                            purchase: { select: { id: true, invoiceNo: true, invoiceDate: true } }
+                        }
+                    },
+                    createdBy: { select: { id: true, name: true } }
+                },
+                orderBy: [{ transactionDate: "desc" }, { id: "desc" }],
+                ...(query?.export ? {} : { skip: (page - 1) * limit, take: limit })
+            }),
+            prisma.transaction.count({ where }),
+            prisma.transaction.groupBy({
+                by: ["paymentThrough"],
+                where,
+                _sum: { amount: true },
+                _count: { _all: true }
+            })
+        ]);
+        const paymentBreakdown = paymentGroups.map(group => ({
+            paymentThrough: group.paymentThrough || "UNSPECIFIED",
+            transactionCount: group._count._all,
+            amount: Number(group._sum.amount || 0)
+        }));
+        return {
+            data: rows,
+            summary: {
+                totalTransactions: total,
+                totalAmount: paymentBreakdown.reduce((sum, row) => sum + row.amount, 0),
+                paymentBreakdown
+            },
+            meta: {
+                total,
+                page,
+                limit,
+                totalPages: Math.ceil(total / limit),
+                hasNextPage: page * limit < total,
+                hasPreviousPage: page > 1
+            }
+        };
+    }
+
     private static adjustedSaleTotal(sale: any) {
         const debitNotes = (sale.debitCreditNotes || [])
             .filter((note: any) => note.type === DebitCreditNoteType.DEBIT_NOTE)
@@ -129,7 +261,21 @@ export class TransactionService {
             .filter((note: any) => note.type === DebitCreditNoteType.CREDIT_NOTE)
             .reduce((sum: number, note: any) => sum + Number(note.totalAmount), 0);
 
-        return Number(sale.grandTotal) + debitNotes - creditNotes;
+        return this.saleBillValue(sale) + debitNotes - creditNotes;
+    }
+
+    /**
+     * What the vendor bills. Under reverse charge the buyer pays the GST to the
+     * government, so it is not part of the vendor's bill.
+     */
+    static purchaseBillValue(purchase: Pick<Purchase, "grandTotal" | "totalGSTAmount" | "isRcm" | "voucherType">) {
+        const isRcm = purchase.isRcm || purchase.voucherType === VoucherType.RCM_PURCHASE;
+        return this.money(Number(purchase.grandTotal) - (isRcm ? Number(purchase.totalGSTAmount) : 0));
+    }
+
+    /** What the customer owes. Under reverse charge the GST is not part of it. */
+    static saleBillValue(sale: Pick<Sale, "grandTotal" | "totalGSTAmount" | "isRcm">) {
+        return this.money(Number(sale.grandTotal) - (sale.isRcm ? Number(sale.totalGSTAmount) : 0));
     }
 
     private static async generateTransactionNo(branchId: string) {
@@ -286,7 +432,7 @@ export class TransactionService {
                 );
 
         return (
-            Number(sale.grandTotal) +
+            this.saleBillValue(sale) +
             debitNotes -
             creditNotes
         );
@@ -328,7 +474,7 @@ export class TransactionService {
                 );
 
         return (
-            Number(purchase.grandTotal) -
+            this.purchaseBillValue(purchase) -
             debitNotes +
             creditNotes
         );
@@ -399,7 +545,7 @@ export class TransactionService {
                  * Original invoice amount.
                  */
                 grandTotal:
-                    Number(sale.grandTotal),
+                    this.saleBillValue(sale),
 
                 /**
                  * Effective amount after approved
@@ -492,7 +638,7 @@ export class TransactionService {
              * Never changed.
              */
             grandTotal:
-                Number(purchase.grandTotal),
+                this.purchaseBillValue(purchase),
 
             /**
              * Only calculated accounting/
@@ -983,7 +1129,7 @@ export class TransactionService {
                     );
 
                 const outstanding =
-                    Number(purchase.grandTotal) -
+                    this.purchaseBillValue(purchase) -
                     allocated;
 
                 if (outstanding <= 0)
@@ -1383,7 +1529,7 @@ export class TransactionService {
                         );
 
                     const outstanding =
-                        Number(purchase.grandTotal) -
+                        this.purchaseBillValue(purchase) -
                         alreadyAllocated;
 
                     if (outstanding <= 0)
@@ -1404,7 +1550,7 @@ export class TransactionService {
 
                         fifoOrder: fifo++,
 
-                        totalAmount: Number(purchase.grandTotal),
+                        totalAmount: this.purchaseBillValue(purchase),
 
                         outstandingAmount: outstanding,
 
@@ -1633,9 +1779,7 @@ export class TransactionService {
 
         }
 
-        if (actor.branchAccessType !== "ALL" && payload.branchId !== actor.branchId) {
-            throw new ApiError("Cannot create transaction for another branch", 403);
-        }
+        assertBranchAccess(actor, payload.branchId, "Cannot create transaction for another branch");
 
         if (!payload.suspense && !payload.agencyId) {
             throw new ApiError("Agency ID is required for non-suspense transactions", 400);
@@ -1801,7 +1945,7 @@ export class TransactionService {
         const outstanding = await client.agencyOutstanding.findMany({
             where: {
                 agencyId,
-                branchId: branchId || actor.branchId
+                ...branchIdFilter(actor, branchId)
             }
         });
 
@@ -1882,35 +2026,12 @@ export class TransactionService {
         }
     }
 
-    static async getAllTransactions(
-        actor: any,
-        query?: {
-            page?: number;
-            limit?: number;
-            branchId?: string;
-            agencyId?: string;
-            status?: TransactionStatus;
-            direction?: TransactionDirection;
-            settlementType?: SettlementType;
-            search?: string;
-            export?: boolean;
-            suspenseAccount?: boolean;
-        }
-    ) {
-        if (!actor?.id) {
-            throw new ApiError("Unauthorized", 401);
-        }
-        
-        const page = query?.page || 1;
-        const limit = query?.limit || 10;
-        const skip = (page - 1) * limit;
+    /** Filters of the transaction list. The KPI cards use the same ones. */
+    static listWhere(actor: any, query?: TransactionListQuery): Prisma.TransactionWhereInput {
         const where: any = {};
 
-        if (actor.branchAccessType !== "ALL") {
-            where.branchId = actor.branchId;
-        } else if (query?.branchId) {
-            where.branchId = query.branchId;
-        }
+        Object.assign(where, branchIdFilter(actor, query?.branchId));
+        if (actor.advancesOnly) where.AND = [ADVANCE_ENTRIES];
 
         if (query?.agencyId) {
             where.agencyId = query.agencyId;
@@ -1941,6 +2062,17 @@ export class TransactionService {
             where.suspenseAccount = query.suspenseAccount;
         }
 
+        if (query?.paymentMode) {
+            where.paymentMode = query.paymentMode;
+        }
+
+        if (query?.fromDate || query?.toDate) {
+            where.createdAt = {
+                ...(query.fromDate ? { gte: new Date(`${query.fromDate}T00:00:00.000+05:30`) } : {}),
+                ...(query.toDate ? { lte: new Date(`${query.toDate}T23:59:59.999+05:30`) } : {})
+            };
+        }
+
         const search = query?.search?.trim();
 
         if (search) {
@@ -1951,6 +2083,22 @@ export class TransactionService {
                 { thirdPartyAgency: { name: { contains: search, mode: "insensitive" } } }
             ];
         }
+
+        return where;
+    }
+
+    static async getAllTransactions(
+        actor: any,
+        query?: TransactionListQuery
+    ) {
+        if (!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+        
+        const page = query?.page || 1;
+        const limit = query?.limit || 10;
+        const skip = (page - 1) * limit;
+        const where = this.listWhere(actor, query);
 
         const [transactions, total] = await Promise.all([
             prisma.transaction.findMany({
@@ -1999,8 +2147,8 @@ export class TransactionService {
             throw new ApiError("Transaction ID is required", 400);
         }
 
-        const transaction = await prisma.transaction.findUnique({
-            where: { id: transactionId },
+        const transaction = await prisma.transaction.findFirst({
+            where: { id: transactionId, ...(actor.advancesOnly ? { AND: [ADVANCE_ENTRIES] } : {}) },
             include: {
                 branch: true,
                 bankAccount: true,
@@ -2024,9 +2172,7 @@ export class TransactionService {
             throw new ApiError("Transaction not found", 404);
         }
         
-        if (actor.branchAccessType !== "ALL" && transaction.branchId !== actor.branchId) {
-            throw new ApiError("You don't have access to this transaction", 403);
-        }
+        assertBranchAccess(actor, transaction.branchId, "You don't have access to this transaction");
 
         return transaction;
     }
@@ -2345,15 +2491,7 @@ export class TransactionService {
                 payload.remarks ?? transaction.remarks ?? undefined
         };
 
-        if(
-            actor.branchAccessType !== "ALL" &&
-            finalPayload.branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "Cannot update transaction for another branch",
-                403
-            )
-        }
+        assertBranchAccess(actor, finalPayload.branchId, "Cannot update transaction for another branch");
 
         if(
             finalPayload.amount <= 0
@@ -2617,10 +2755,7 @@ export class TransactionService {
             throw new ApiError("Agency ID is required", 400);
         }
 
-        const branchId =
-            actor.branchAccessType === "ALL"
-                ? query.branchId
-                : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query.branchId);
 
         if(!branchId) {
             throw new ApiError(
@@ -2711,7 +2846,7 @@ export class TransactionService {
 
 
             const outstanding =
-                Number(purchase.grandTotal) - allocated;
+                this.purchaseBillValue(purchase) - allocated;
 
             return {
 

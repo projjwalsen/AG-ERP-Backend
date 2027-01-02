@@ -592,7 +592,6 @@ export class Srv1FinancialStatementsService {
             reorderProfitAndLossSectionsForExport(rows);
         }
 
-        worksheet.views = [{ state: "frozen", ySplit: 9 }];
         worksheet.pageSetup = {
             orientation: "landscape",
             fitToPage: true,

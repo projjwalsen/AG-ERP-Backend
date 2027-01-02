@@ -8,6 +8,15 @@ import { ApiError } from "../middleware/errorHandler";
 // reverse Mass{KG} = Volume{LTR} * Density{KG/LTR}
 const MT_TO_KG = 1000;
 
+export function assertPositiveDensity(value: unknown, field = "Density"): number {
+    const numeric = typeof value === "number" || typeof value === "string" || value instanceof Decimal;
+    const density = numeric ? Number(value) : NaN;
+    if (!Number.isFinite(density) || density <= 0) {
+        throw new ApiError(`${field} must be a finite number greater than 0`, 400);
+    }
+    return density;
+}
+
 /**
  * KG -> LTR
  * Formula:
@@ -20,14 +29,7 @@ export const convertKGToLTR = (
 ): number => {
 
     const kg = Number(weightkg);
-    const dens = Number(density);
-
-    if(!dens || dens <= 0) {
-        throw new ApiError(
-            "Density must be greater than 0",
-            400
-        )
-    }
+    const dens = assertPositiveDensity(density);
 
     return Number((kg / dens).toFixed(3));
 }
@@ -44,14 +46,7 @@ export const convertLTRToKG = (
     density: number | Decimal
 ): number => {
     const ltr = Number(volumeLTR);
-    const dens = Number(density);
-
-    if(!dens || dens <= 0) {
-        throw new ApiError(
-            "Density must be greater than 0",
-            400
-        )
-    }
+    const dens = assertPositiveDensity(density);
 
     return Number((ltr * dens).toFixed(3));
 }
@@ -70,7 +65,7 @@ export const getStockQuantities = (
     density: number | Decimal = 1
 ) => {
     const normalizedQuantity = Number(quantity);
-    const dens = Number(density || 1);
+    const dens = assertPositiveDensity(density);
 
     if (unit === ProductUnit.MT) {
         const quantityKG = convertMTToKG(normalizedQuantity);

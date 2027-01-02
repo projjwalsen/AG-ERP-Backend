@@ -1,5 +1,13 @@
 import { Request, Response, NextFunction } from "express";
 import { SalesService } from "./sales.service";
+import { salesExportColumns } from "../exports/sales.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
+import { exportColumnOptions, exportTotalLabelColumn, selectExportColumns } from "../exports/export-column-selection";
+
+export const getSalesExportColumns = (_req: Request, res: Response) => {
+    return res.status(200).json({ success: true, data: exportColumnOptions(salesExportColumns) });
+};
 
 export const createSale = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -40,6 +48,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
 
             bankAccountId,
             applyAdvance,
+            isRcm,
 
             items
         } = req.body;
@@ -82,6 +91,7 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             bankAccountId,
             salesOrderId,
             applyAdvance,
+            isRcm,
 
         items
         });
@@ -102,15 +112,36 @@ export const getAllSales = async (req: Request, res: Response, next: NextFunctio
     try {
         const actor = (req as any).user;
 
-        const { page, limit, branchId, status, search } = (req as any).query;
+        const { page, limit, branchId, status, search, fromDate, toDate } = (req as any).query;
+        const isExport = isExportQuery(req.query.export);
+        const columns = isExport ? selectExportColumns(salesExportColumns, req.query.columns) : undefined;
+        const dateRange = parseISTDateRange(
+            fromDate ? String(fromDate) : undefined,
+            toDate ? String(toDate) : undefined
+        );
 
         const sales = await SalesService.getAllSales(actor, { 
             page: Number(page) || 1,
             limit: Number(limit) || 10,
             branchId,
             status,
-            search
+            search,
+            ...dateRange,
+            export: isExport
         });
+
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `sales_${Date.now()}`,
+                title: "SALES REGISTER",
+                sheetName: "Sales Register",
+                columns,
+                data: sales.data,
+                totalLabelColumn: exportTotalLabelColumn(columns),
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined,
+                filters: { Search: search, Status: status, Branch: branchId }
+            });
+        }
 
         return res.status(200).json({
             success: true,
@@ -210,6 +241,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
 
             bankAccountId,
             applyAdvance,
+            isRcm,
 
             items
         } = req.body;
@@ -244,6 +276,7 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
 
             bankAccountId,
             applyAdvance,
+            isRcm,
 
             items
         });

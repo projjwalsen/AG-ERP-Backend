@@ -15,10 +15,18 @@ import {
     checkPermission
 } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("SALES_ORDER:VIEW"),
+    ListKpis.salesOrderKpis
+);
 
 /**
  * ============================================================
@@ -81,7 +89,7 @@ router.use(authMiddleware);
  */
 router.post(
     "/create",
-    checkPermission("SALE:WRITE"),
+    checkPermission("SALES_ORDER:WRITE"),
     auditLog({ module: "SALES_ORDER", operation: "CREATE", entityType: "SalesOrder", entityLabel: "Sales Order" }),
     createSalesOrder
 );
@@ -131,7 +139,7 @@ router.post(
  */
 router.get(
     "/list",
-    checkPermission("SALE:VIEW"),
+    checkPermission("SALES_ORDER:VIEW", "SALE:WRITE", "ADVANCE:WRITE"),
     listSalesOrders
 );
 
@@ -162,7 +170,7 @@ router.get(
  */
 router.get(
     "/:salesOrderId",
-    checkPermission("SALE:VIEW"),
+    checkPermission("SALES_ORDER:VIEW"),
     getSalesOrderById
 );
 
@@ -194,7 +202,7 @@ router.get(
  */
 router.patch(
     "/:salesOrderId/approve",
-    checkPermission("SALE:APPROVE"),
+    checkPermission("SALES_ORDER:APPROVE"),
     auditLog({ module: "SALES_ORDER", operation: "APPROVE", entityType: "SalesOrder", entityLabel: "Sales Order" }),
     approveSalesOrder
 );
@@ -228,7 +236,7 @@ router.patch(
  */
 router.patch(
     "/:salesOrderId/reject",
-    checkPermission("SALE:APPROVE"),
+    checkPermission("SALES_ORDER:APPROVE"),
     auditLog({ module: "SALES_ORDER", operation: "REJECT", entityType: "SalesOrder", entityLabel: "Sales Order" }),
     rejectSalesOrder
 );
@@ -275,7 +283,7 @@ router.patch(
  */
 router.get(
     "/:salesOrderId/pdf",
-    checkPermission("SALE:VIEW"),
+    checkPermission("SALES_ORDER:VIEW"),
     salesOrderPdf
 );
 
@@ -310,7 +318,7 @@ router.get(
  */
 router.get(
     "/:salesOrderId/invoice-entry",
-    checkPermission("SALE:VIEW"),
+    checkPermission("SALES_ORDER:VIEW", "SALE:WRITE", "ADVANCE:WRITE"),
     getSalesInvoiceEntry
 );
 

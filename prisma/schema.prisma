@@ -27,6 +27,7 @@ model User {
 
   branchId String?
   branch   Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  assignedBranches UserBranch[]
 
   name     String
   email    String  @unique
@@ -74,6 +75,22 @@ model User {
   @@index([email])
 }
 
+model UserBranch {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, branchId])
+  @@index([userId])
+  @@index([branchId])
+}
+
 model Branch {
   id String @id @default(uuid())
 
@@ -94,9 +111,11 @@ model Branch {
   isActive Boolean @default(true)
 
   users                User[]
+  assignedUsers        UserBranch[]
   ledger               Ledger[]
   ledgerEntries        LedgerEntry[]
   agencies             AgencyBranch[]
+  products             ProductBranch[]
   bankAccounts         BankAccount[]
   inventoryBatches     InventoryBatch[]
   purchases            Purchase[]
@@ -311,6 +330,25 @@ model AgencyBranch {
   @@index([branchId])
 }
 
+model ProductBranch {
+  id String @id @default(uuid())
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, branchId])
+  @@index([productId])
+  @@index([branchId])
+}
+
 enum OutstandingType {
   DEBIT
   CREDIT
@@ -413,6 +451,7 @@ model Product {
   updatedAt DateTime @updatedAt
 
   inventories               Inventory[]
+  branches                  ProductBranch[]
   inventoryBatches          InventoryBatch[]
   purchaseItems             PurchaseItem[]
   salesItems                SalesItem[]
@@ -629,6 +668,8 @@ model Purchase {
   supplierInvoiceDate DateTime? // If supplier invoice differs
   voucherType         VoucherType? // PURCHASE by default
   otherReference      String?
+  /** Reverse charge: GST is booked to the INPUT RCM and OUTPUT RCM ledgers, not to the vendor. */
+  isRcm               Boolean  @default(false)
 
   /**
    * ---------------- GST Amounts ----------------
@@ -705,12 +746,15 @@ model Purchase {
   transactions     Transaction[]
   transport        PurchaseTransport[]
   debitCreditNotes DebitCreditNote[]
+  referenceJournals Journal[] @relation("JournalReferencePurchase")
 
   @@index([agencyId])
   @@index([branchId])
   @@index([purchaseOrderId])
   @@index([status])
   @@index([path])
+  @@index([status, invoiceDate])
+  @@index([branchId, status, invoiceDate])
   @@unique([branchId, agencyId, invoiceNo])
 }
 
@@ -838,6 +882,8 @@ model Sale {
 
   voucherType    VoucherType?
   otherReference String?
+  /** Reverse charge: the customer pays the GST to the government, not to us. */
+  isRcm          Boolean      @default(false)
   roundOffAmount Decimal      @default(0.00) @db.Decimal(18, 2)
   isTdsApplicable Boolean?
   tdsPercent      Decimal?    @db.Decimal(5, 2)
@@ -914,11 +960,14 @@ model Sale {
   transport        SaleTransport[]
   debitCreditNotes DebitCreditNote[]
   hiringJournal    Journal? @relation("SaleHiringJournal")
+  referenceJournals Journal[] @relation("JournalReferenceSale")
 
   @@index([agencyId])
   @@index([branchId])
   @@index([salesOrderId])
   @@index([status])
+  @@index([status, invoiceDate])
+  @@index([branchId, status, invoiceDate])
   @@index([bankAccountId])
 }
 
@@ -1162,6 +1211,8 @@ model Transaction {
 
   @@index([type])
   @@index([transactionDate])
+  @@index([status, direction, transactionDate])
+  @@index([branchId, status, direction, transactionDate])
   @@index([purchaseOrderId])
   @@index([salesOrderId])
 }
@@ -1291,6 +1342,7 @@ model Ledger {
   salesOrderAssetItems    SalesOrderItem[]    @relation("SoAssetLedger")
   purchaseAssetItems      PurchaseItem[]      @relation("PurchaseAssetLedger")
   salesAssetItems         SalesItem[]         @relation("SaleAssetLedger")
+  paidJournals            Journal[]           @relation("JournalPaymentLedger")
 
   @@index([agencyId, branchId])
   @@index([productId])
@@ -1839,6 +1891,26 @@ model Journal {
   cgstAmount Decimal? @db.Decimal(18, 2)
   sgstAmount Decimal? @db.Decimal(18, 2)
   igstAmount Decimal? @db.Decimal(18, 2)
+  gstPercent Decimal? @db.Decimal(5, 2)
+
+  /** Reverse charge: the GST is not paid to the party, it goes to the RCM ledgers. */
+  isRcm Boolean @default(false)
+
+  /** Invoice this journal was raised for. Optional. */
+  referenceSaleId     String?
+  referenceSale       Sale?     @relation("JournalReferenceSale", fields: [referenceSaleId], references: [id], onDelete: SetNull)
+  referencePurchaseId String?
+  referencePurchase   Purchase? @relation("JournalReferencePurchase", fields: [referencePurchaseId], references: [id], onDelete: SetNull)
+
+  /**
+   * Set only on automatic reverse-charge entries, for example "INPUT RCM CGST".
+   * They belong to rcmSourceJournal, or else to the referenced invoice, and are
+   * approved and rejected together with it.
+   */
+  rcmAccount         String?
+  rcmSourceJournalId String?
+  rcmSourceJournal   Journal?  @relation("JournalRcmEntries", fields: [rcmSourceJournalId], references: [id], onDelete: Cascade)
+  rcmEntries         Journal[] @relation("JournalRcmEntries")
 
   isTdsApplicable Boolean?
   tdsPercent      Decimal? @db.Decimal(5, 2)
@@ -1854,6 +1926,10 @@ model Journal {
   paymentMode PaymentMode
 
   paymentThrough PaymentType?
+
+  /** Bank or cash account chosen on the form. The entry is posted to it on approval. */
+  paymentLedgerId String?
+  paymentLedger   Ledger? @relation("JournalPaymentLedger", fields: [paymentLedgerId], references: [id], onDelete: SetNull)
 
   remarks String?
 
@@ -1888,6 +1964,10 @@ model Journal {
 
   @@index([agencyId])
   @@index([categoryId])
+  @@index([referenceSaleId])
+  @@index([referencePurchaseId])
+  @@index([rcmSourceJournalId])
+  @@index([paymentLedgerId])
   @@unique([branchId, serialNo])
 }
 

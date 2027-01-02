@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { getSrv1APARReport } from "./ap-ar.controller";
 
 const router = Router();
@@ -71,6 +71,9 @@ router.use(authMiddleware);
  *       403:
  *         description: Forbidden.
  */
-router.get("/", getSrv1APARReport);
+router.get(
+    "/",
+    checkPermission("OUTSTANDING_REPORT:VIEW"),
+    getSrv1APARReport);
 
 export default router;

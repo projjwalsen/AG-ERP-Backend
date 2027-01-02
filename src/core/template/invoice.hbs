@@ -166,6 +166,9 @@
             {{#each outputTaxLines}}
             <tr><td colspan="4" style="border-right:none"></td><td class="tax-line-lbl" style="border-left:none;border-right:none"><em>{{label}}</em></td><td class="tax-line-rate" style="border-left:none;border-right:none">{{rate}} %</td><td class="tax-line-amt" style="border-left:none">{{amount}}</td></tr>
             {{/each}}
+            {{#if isRcm}}
+            <tr><td colspan="6" style="border-right:none;text-align:right"><em>Less: GST payable by buyer under reverse charge</em></td><td style="text-align:right;border-left:none">(-) {{reverseGst}}</td></tr>
+            {{/if}}
             {{#if showRoundOff}}
             <tr><td colspan="6" style="border-right:none;text-align:right"><em>R/OFF</em></td><td style="text-align:right;border-left:none">{{roundOff}}</td></tr>
             {{/if}}

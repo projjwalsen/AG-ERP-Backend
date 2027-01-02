@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import {
     getLiveBalanceSheetReport,
     getLiveProfitAndLossReport,
@@ -47,7 +47,10 @@ router.use(authMiddleware);
  *       401:
  *         description: Unauthorized.
  */
-router.get("/srv1-profit&loss", getSrv1ProfitAndLossReport);
+router.get(
+    "/srv1-profit&loss",
+    checkPermission("PROFIT_AND_LOSS:VIEW"),
+    getSrv1ProfitAndLossReport);
 
 /**
  * @openapi
@@ -98,7 +101,10 @@ router.get("/srv1-profit&loss", getSrv1ProfitAndLossReport);
  *       401:
  *         description: Unauthorized.
  */
-router.get("/profit-and-loss", getLiveProfitAndLossReport);
+router.get(
+    "/profit-and-loss",
+    checkPermission("PROFIT_AND_LOSS:VIEW"),
+    getLiveProfitAndLossReport);
 
 /**
  * @openapi
@@ -155,7 +161,10 @@ router.get("/profit-and-loss", getLiveProfitAndLossReport);
  *       401:
  *         description: Unauthorized.
  */
-router.get("/balance-sheet", getLiveBalanceSheetReport);
+router.get(
+    "/balance-sheet",
+    checkPermission("BALANCE_SHEET:VIEW"),
+    getLiveBalanceSheetReport);
 
 /**
  * @openapi
@@ -194,6 +203,9 @@ router.get("/balance-sheet", getLiveBalanceSheetReport);
  *       401:
  *         description: Unauthorized.
  */
-router.get("/srv1-BlSheet", getSrv1BalanceSheetReport);
+router.get(
+    "/srv1-BlSheet",
+    checkPermission("BALANCE_SHEET:VIEW"),
+    getSrv1BalanceSheetReport);
 
 export default router;

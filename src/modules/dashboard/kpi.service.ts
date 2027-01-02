@@ -1,166 +1,124 @@
 import { Prisma, PurchaseStatus, SalesStatus, TransactionDirection, TransactionStatus } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { parseDate } from "../../core/utils/loc.utils";
+import { DASHBOARD_PERIODS, resolveDashboardPeriod } from "./dashboard-period";
+import { actorBranchWhere, assignedBranchIds, branchIdFilter, isAllBranchAccess, resolveRequestedBranchId } from "../../core/branchAccess.util";
+import { getPurchaseRegisterSummary, getSalesRegisterSummary } from "../reports/register-summary";
+import { ReportingService } from "../reports/reporting.service";
 import { prisma } from "../../config/db";
 
 
-export class KPIService {
+type DashboardQuery = {
+    period?: string;
+    branchId?: string;
+    startDate?: string;
+    endDate?: string;
+};
 
-    static async getDashboardKPIs(
-        actor: any,
-        query?: {
-            branchId?: string,
-            startDate?: string,
-            endDate?: string
+/** Parts of the Dashboard that can be requested on their own, so each card can load independently. */
+export const DASHBOARD_SECTIONS = [
+    "filterOptions", "revenue", "purchases", "sales", "users",
+    "inventoryValues", "outstanding", "stockDistribution", "recentTransactions"
+] as const;
+export type DashboardSection = typeof DASHBOARD_SECTIONS[number];
+
+type MonthlyTotalRow = { year: number; month: number; amount: unknown };
+type BranchRevenueRow = { branchId: string; month: number; year: number; revenue: number };
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function monthlyTotals(rows: MonthlyTotalRow[]) {
+    const totals = new Map<string, number>();
+    for (const row of rows) {
+        const month = `${row.year}-${String(row.month).padStart(2, "0")}`;
+        totals.set(month, (totals.get(month) ?? 0) + Number(row.amount));
+    }
+    return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([month, amount]) => ({ month, amount }));
+}
+
+/** Validates the request and resolves the branch and date limits shared by every section. */
+function resolveScope(actor: any, query?: DashboardQuery) {
+    if (!actor?.id) {
+        throw new ApiError("Unauthorized", 401);
+    }
+
+    // Undefined when the actor views several branches; branchWhere and branchSql still limit those.
+    const branchId = resolveRequestedBranchId(actor, query?.branchId);
+    const scopedBranchIds = branchId ? [branchId] : assignedBranchIds(actor);
+    const period = resolveDashboardPeriod(query);
+    const { fromDate, toDate } = period;
+    const range = fromDate || toDate
+        ? { ...(fromDate && { gte: fromDate }), ...(toDate && { lte: toDate }) }
+        : undefined;
+
+    return {
+        actor,
+        branchId,
+        period,
+        branchWhere: branchIdFilter(actor, branchId),
+        branchSql: scopedBranchIds.length
+            ? Prisma.sql`AND "branchId" IN (${Prisma.join(scopedBranchIds)})`
+            : Prisma.empty,
+        invoiceDateFilter: range ? { invoiceDate: range } : {},
+        transactionDateFilter: range ? { transactionDate: range } : {}
+    };
+}
+
+type DashboardScope = ReturnType<typeof resolveScope>;
+
+/** Describes what was applied. Needs no queries, so every response carries it. */
+function scopeMetadata({ branchId, period }: DashboardScope) {
+    return {
+        filters: {
+            period: period.period,
+            branchId: branchId || null,
+            startDate: period.startDate || null,
+            endDate: period.endDate || null,
+            timeZone: period.timeZone
+        },
+        metricScopes: {
+            revenue: "PERIOD", purchases: "PERIOD", sales: "PERIOD",
+            recentTransactions: "PERIOD", branchMonthlyRevenue: "PERIOD", monthlyTrends: "PERIOD",
+            inventoryValues: "CURRENT", outstanding: "PERIOD", stockDistribution: "CURRENT", users: "CURRENT"
+        },
+        registerFilters: {
+            branchId: branchId || null,
+            fromDate: period.startDate || null,
+            toDate: period.endDate || null,
+            status: "APPROVED",
+            dateField: "invoiceDate"
         }
-    ) {
-        if(!actor?.id) {
-            throw new ApiError("Unauthorized", 401);
-        }
+    };
+}
 
-        const branchId = actor.branchAccessType === "ALL"
-            ? query?.branchId
-            : actor.branchId;
-
-        const startDate =
-            query?.startDate
-                ? parseDate(
-                    query.startDate,
-                    "startDate"
-                )
-                : undefined;
-
-        const endDate =
-            query?.endDate
-                ? parseDate(
-                    query.endDate,
-                    "endDate"
-                )
-                : new Date();
-
-        if (startDate) {
-            startDate.setHours(0, 0, 0, 0);
-        }
-
-        if (endDate) {
-            endDate.setHours(23, 59, 59, 999);
-        }
-
-        const dateFilter =
-        startDate || endDate
-            ? {
-                createdAt: {
-                    ...(startDate && {
-                        gte: startDate
-                    }),
-                    ...(endDate && {
-                        lte: endDate
-                    })
-                }
+async function loadRevenue({ branchWhere, branchSql, transactionDateFilter, period }: DashboardScope) {
+    const { fromDate, toDate } = period;
+    const [revenue, branchRevenue] = await Promise.all([
+        // Sum every approved inward transaction. Intentionally do not filter paymentThrough:
+        // Cash, Bank, and any other recorded payment type all contribute to revenue.
+        prisma.transaction.aggregate({
+            where: {
+                status: TransactionStatus.APPROVED,
+                direction: TransactionDirection.INWARD,
+                ...branchWhere,
+                ...transactionDateFilter
+            },
+            _sum: {
+                amount: true
             }
-            : {};
-
-            
-        const [
-            revenue,
-            purchases,
-            sales,
-            users,
-            inventoryBatches,
-            agencies,
-            branchRevenue,
-            inventories,
-            recentTransactions
-        ] = await Promise.all([
-            /** ---------- REVENUE -------------- */
-            prisma.transaction.aggregate({
-                where: {
-                    status: TransactionStatus.APPROVED,
-                    direction: TransactionDirection.INWARD,
-                    ...(branchId && { branchId }),
-                    ...dateFilter
-                },
-                _sum: {
-                    amount: true
-                }
-            }),
-
-            /** ---------- PURCHASES -------------- */
-            prisma.purchase.aggregate({
-                where: {
-                    status: PurchaseStatus.APPROVED,
-
-                    ...(branchId && {
-                        branchId
-                    }),
-
-                    ...dateFilter
-                },
-                _sum: {
-                    grandTotal: true
-                }
-            }),
-
-            /** ---------- SALES -------------- */
-            prisma.sale.aggregate({
-                where: {
-                    status: SalesStatus.APPROVED,
-                    ...(branchId && { branchId }),
-                    ...dateFilter
-                },
-                _sum: {
-                    grandTotal: true
-                }
-            }),
-
-            /** ---------- USERS -------------- */
-            prisma.user.count({
-                where: {
-                    isActive: true,
-                }
-            }),
-
-            /** ---------- INVENTORY BATCHES -------------- */
-            prisma.inventoryBatch.findMany({
-                where: {
-                    isActive: true,
-                    ...(branchId && { branchId })
-                },
-                select: {
-                    availableQtyKG: true,
-                    purchasePrice: true,
-                }
-            }),
-
-            /** ---------- AGENCIES -------------- */
-            prisma.agency.findMany({
-                select: {
-                    amountReceivable: true,
-                    amountPayable: true 
-                }
-            }),
-
-            /** ---------- BRANCH MONTHLY REVENUE -------------- */
-            prisma.$queryRaw<
-                {
-                    branchId: string;
-                    month: number;
-                    year: number;
-                    revenue: number;
-                }[]
-            >`
+        }),
+        prisma.$queryRaw<BranchRevenueRow[]>`
             SELECT
                 "branchId",
-                EXTRACT(MONTH FROM "createdAt")::int AS month,
-                EXTRACT(YEAR FROM "createdAt")::int AS year,
+                EXTRACT(MONTH FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                EXTRACT(YEAR FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
                 SUM("amount")::numeric AS revenue
             FROM "Transaction"
             WHERE
                 status = 'APPROVED'
                 AND direction = 'INWARD'
-                ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.sql``}
-                ${startDate ? Prisma.sql`AND "createdAt" >= ${startDate}` : Prisma.sql``}
-                ${endDate ? Prisma.sql`AND "createdAt" <= ${endDate}` : Prisma.sql``}
+                ${branchSql}
+                ${fromDate ? Prisma.sql`AND "transactionDate" >= ${fromDate}` : Prisma.sql``}
+                ${toDate ? Prisma.sql`AND "transactionDate" <= ${toDate}` : Prisma.sql``}
             GROUP BY
                 "branchId",
                 year,
@@ -168,211 +126,257 @@ export class KPIService {
             ORDER BY
                 year,
                 month
-            `,
+        `
+    ]);
+    return {
+        total: Number(revenue._sum.amount || 0),
+        trend: monthlyTotals(branchRevenue.map(row => ({ year: row.year, month: row.month, amount: row.revenue }))),
+        branchRevenue
+    };
+}
 
-            /** ---------- INVENTORIES -------------- */
-            prisma.inventory.findMany({
+// Invoice trends use the same approved invoice totals, branch and IST date bounds as the KPI/register totals.
+async function loadPurchases({ branchWhere, branchSql, invoiceDateFilter, period }: DashboardScope) {
+    const { fromDate, toDate } = period;
+    const [summary, monthly] = await Promise.all([
+        getPurchaseRegisterSummary({
+            status: PurchaseStatus.APPROVED,
+            ...branchWhere,
+            ...invoiceDateFilter
+        }),
+        prisma.$queryRaw<MonthlyTotalRow[]>`
+            SELECT
+                EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
+                EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                SUM("grandTotal")::numeric AS amount
+            FROM "Purchase"
+            WHERE status = 'APPROVED'
+                ${branchSql}
+                ${fromDate ? Prisma.sql`AND "invoiceDate" >= ${fromDate}` : Prisma.sql``}
+                ${toDate ? Prisma.sql`AND "invoiceDate" <= ${toDate}` : Prisma.sql``}
+            GROUP BY year, month
+            ORDER BY year, month
+        `
+    ]);
+    return { summary, trend: monthlyTotals(monthly) };
+}
 
-                where: {
-                    ...(branchId && {
-                        branchId
-                    })
-                },
+async function loadSales({ branchWhere, branchSql, invoiceDateFilter, period }: DashboardScope) {
+    const { fromDate, toDate } = period;
+    const [summary, monthly] = await Promise.all([
+        getSalesRegisterSummary({
+            status: SalesStatus.APPROVED,
+            ...branchWhere,
+            ...invoiceDateFilter
+        }),
+        prisma.$queryRaw<MonthlyTotalRow[]>`
+            SELECT
+                EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
+                EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                SUM("grandTotal")::numeric AS amount
+            FROM "Sale"
+            WHERE status = 'APPROVED'
+                ${branchSql}
+                ${fromDate ? Prisma.sql`AND "invoiceDate" >= ${fromDate}` : Prisma.sql``}
+                ${toDate ? Prisma.sql`AND "invoiceDate" <= ${toDate}` : Prisma.sql``}
+            GROUP BY year, month
+            ORDER BY year, month
+        `
+    ]);
+    return { summary, trend: monthlyTotals(monthly) };
+}
 
-                include: {
-                    product: true
-                }
-            }),
+function loadUsers({ branchWhere }: DashboardScope) {
+    return prisma.user.count({
+        where: {
+            isActive: true,
+            ...branchWhere
+        }
+    });
+}
 
-            /** ---------- RECENT TRANSACTIONS -------------- */
-            prisma.transaction.findMany({
-                where: {
+async function loadInventoryValue({ branchWhere }: DashboardScope) {
+    const batches = await prisma.inventoryBatch.findMany({
+        where: {
+            isActive: true,
+            ...branchWhere
+        },
+        select: {
+            availableQtyKG: true,
+            purchasePrice: true
+        }
+    });
+    return batches.reduce((sum, batch) => sum + Number(batch.availableQtyKG) * Number(batch.purchasePrice), 0);
+}
 
-                    status:
-                        TransactionStatus.APPROVED,
+/** Ledger AP / AR as of the selected period end. */
+function loadOutstanding({ actor, branchId, period }: DashboardScope) {
+    return ReportingService.getDashboardOutstandingBalances(actor, branchId, period.startDate, period.endDate);
+}
 
-                    ...(branchId && {
-                        branchId
-                    })
-                },
-                include: {
-                    agency: true,
-                    branch: true
-                },
-                take: 10,
-                orderBy: {
-                    createdAt: "desc"
-                }
-            })
-        ])
+async function loadStockDistribution({ branchWhere }: DashboardScope) {
+    const inventories = await prisma.inventory.findMany({
+        where: {
+            ...branchWhere
+        },
+        include: {
+            product: true
+        }
+    });
+    const counts = { healthy: 0, low: 0, critical: 0 };
+    for (const inventory of inventories) {
+        const current = Number(inventory.currentStockKG);
+        const min = Number(inventory.product.minimumStockKG);
+        if (current <= 0) counts.critical++;
+        else if (current <= min) counts.low++;
+        else counts.healthy++;
+    }
+    return counts;
+}
 
+async function loadRecentTransactions({ branchWhere, transactionDateFilter }: DashboardScope) {
+    const transactions = await prisma.transaction.findMany({
+        where: {
+            status: TransactionStatus.APPROVED,
+            ...branchWhere,
+            ...transactionDateFilter
+        },
+        include: {
+            agency: true,
+            branch: true
+        },
+        take: 10,
+        orderBy: {
+            transactionDate: "desc"
+        }
+    });
+    return transactions.map(txn => ({
+        transactionNo: txn.transactionNo,
+        agency: txn.agency?.name,
+        branch: txn.branch.name,
+        amount: Number(txn.amount),
+        direction: txn.direction,
+        paymentMode: txn.paymentThrough,
+        createdAt: txn.createdAt,
+        transactionDate: txn.transactionDate
+    }));
+}
 
-        const inventoryValues = inventoryBatches.reduce(
-            (sum, batch) => 
-                sum +
-                Number(batch.availableQtyKG) * Number(batch.purchasePrice),
-            0
-        );
+async function loadFilterOptions({ actor }: DashboardScope) {
+    const branches = await prisma.branch.findMany({
+        where: {
+            isActive: true,
+            ...actorBranchWhere(actor)
+        },
+        select: {
+            id: true,
+            name: true,
+            code: true
+        },
+        orderBy: {
+            name: "asc"
+        }
+    });
+    return {
+        periods: DASHBOARD_PERIODS,
+        branches,
+        // True when no single branch has to be chosen: all branches, or several assigned ones.
+        allowAllBranches: isAllBranchAccess(actor) || assignedBranchIds(actor).length > 1
+    };
+}
 
-        const outstanding = agencies.reduce(
-            (sum, agency) =>
-                sum +
-                Number(agency.amountReceivable) +
-                Number(agency.amountPayable),
-            0
-        );
+/** Each section returns its slice of the full Dashboard response, in the same shape. */
+const sectionLoaders: Record<DashboardSection, (scope: DashboardScope) => Promise<object>> = {
+    filterOptions: async scope => ({ filterOptions: await loadFilterOptions(scope) }),
+    revenue: async scope => {
+        const { total, trend } = await loadRevenue(scope);
+        return { summary: { revenue: total }, monthlyTrends: { revenue: trend } };
+    },
+    purchases: async scope => {
+        const { summary, trend } = await loadPurchases(scope);
+        return { summary: { purchases: summary.grandTotal }, registerSummaries: { purchases: summary }, monthlyTrends: { purchases: trend } };
+    },
+    sales: async scope => {
+        const { summary, trend } = await loadSales(scope);
+        return { summary: { sales: summary.grandTotal }, registerSummaries: { sales: summary }, monthlyTrends: { sales: trend } };
+    },
+    users: async scope => ({ summary: { users: await loadUsers(scope) } }),
+    inventoryValues: async scope => ({ summary: { inventoryValues: await loadInventoryValue(scope) } }),
+    outstanding: async scope => ({ summary: { outstanding: await loadOutstanding(scope) } }),
+    stockDistribution: async scope => ({ stockDistribution: await loadStockDistribution(scope) }),
+    recentTransactions: async scope => ({ recentTransactions: await loadRecentTransactions(scope) })
+};
 
-        let healthy = 0;
-        let low = 0;
-        let critical = 0;
+export class KPIService {
 
-        inventories.forEach(inventory => {
-            const current = Number(inventory.currentStockKG);
-            const min = Number(inventory.product.minimumStockKG);
+    /** One Dashboard section, so a slow query only delays its own card. */
+    static async getDashboardSection(actor: any, query: DashboardQuery | undefined, section: unknown) {
+        if (!DASHBOARD_SECTIONS.includes(section as DashboardSection)) {
+            throw new ApiError(`Invalid Dashboard section. Choose ${DASHBOARD_SECTIONS.join(", ")}`, 400);
+        }
+        const scope = resolveScope(actor, query);
+        return { ...scopeMetadata(scope), ...await sectionLoaders[section as DashboardSection](scope) };
+    }
 
-            if (current <= 0) {
-                critical++;
-            } else if (current <= min) {
-                low++;
-            } else {
-                healthy++;
-            }
-        });
+    /** The complete Dashboard; resolves once every query has finished. */
+    static async getDashboardKPIs(actor: any, query?: DashboardQuery) {
+        const scope = resolveScope(actor, query);
+        const { branchId } = scope;
 
-        
-
-        const branches =
-            await prisma.branch.findMany({
-
-                where: {
-                    isActive: true
-                },
-
-                select: {
-                    id: true,
-                    name: true
-                },
-
-                orderBy: {
-                    name: "asc"
-                }
-            });
-
-            const monthNames = [
-                "Jan",
-                "Feb",
-                "Mar",
-                "Apr",
-                "May",
-                "Jun",
-                "Jul",
-                "Aug",
-                "Sep",
-                "Oct",
-                "Nov",
-                "Dec"
-            ];
-
-            const branchRevenueChart =
-                branches.map(branch => {
-
-                    const rows =
-                        branchRevenue
-                            .filter(
-                                x =>
-                                    x.branchId === branch.id
-                            )
-                            .map(x => ({
-
-                                month:
-                                    monthNames[
-                                        x.month - 1
-                                    ],
-
-                                year:
-                                    x.year,
-
-                                revenue:
-                                    Number(
-                                        x.revenue
-                                    )
-                            }));
-
-                    return {
-
-                        branchId:
-                            branch.id,
-
-                        branchName:
-                            branch.name,
-
-                        monthlyRevenue:
-                            rows
-                    };
-                });
-
+        const [
+            revenue,
+            purchases,
+            sales,
+            users,
+            inventoryValues,
+            outstanding,
+            stockDistribution,
+            recentTransactions,
+            filterOptions
+        ] = await Promise.all([
+            loadRevenue(scope),
+            loadPurchases(scope),
+            loadSales(scope),
+            loadUsers(scope),
+            loadInventoryValue(scope),
+            loadOutstanding(scope),
+            loadStockDistribution(scope),
+            loadRecentTransactions(scope),
+            loadFilterOptions(scope)
+        ]);
 
         return {
+            ...scopeMetadata(scope),
             summary: {
-
-            revenue:
-                Number(
-                    revenue._sum.amount || 0
-                ),
-
-            purchases:
-                Number(
-                    purchases._sum.grandTotal || 0
-                ),
-
-            sales:
-                Number(
-                    sales._sum.grandTotal || 0
-                ),
-
-            inventoryValues,
-
-            outstanding,
-
-            users
-        },
-
-        branchMonthlyRevenue:
-            branchRevenueChart,
-
-        stockDistribution: {
-
-            healthy,
-
-            low,
-
-            critical
-        },
-
-        recentTransactions:
-            recentTransactions.map(txn => ({
-
-                transactionNo:
-                    txn.transactionNo,
-
-                agency:
-                    txn.agency?.name,
-
-                branch:
-                    txn.branch.name,
-
-                amount:
-                    Number(txn.amount),
-
-                direction:
-                    txn.direction,
-
-                paymentMode:
-                    txn.paymentThrough,
-
-                createdAt:
-                    txn.createdAt
-            }))
-        }
+                revenue: revenue.total,
+                purchases: purchases.summary.grandTotal,
+                sales: sales.summary.grandTotal,
+                inventoryValues,
+                outstanding,
+                users
+            },
+            registerSummaries: { purchases: purchases.summary, sales: sales.summary },
+            monthlyTrends: {
+                purchases: purchases.trend,
+                sales: sales.trend,
+                revenue: revenue.trend
+            },
+            filterOptions,
+            branchMonthlyRevenue: filterOptions.branches
+                .filter(branch => !branchId || branch.id === branchId)
+                .map(branch => ({
+                    branchId: branch.id,
+                    branchName: branch.name,
+                    monthlyRevenue: revenue.branchRevenue
+                        .filter(row => row.branchId === branch.id)
+                        .map(row => ({
+                            month: MONTH_NAMES[row.month - 1],
+                            year: row.year,
+                            revenue: Number(row.revenue)
+                        }))
+                })),
+            stockDistribution,
+            recentTransactions
+        };
     }
 }

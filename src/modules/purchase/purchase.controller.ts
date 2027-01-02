@@ -1,6 +1,14 @@
 import { Request, Response, NextFunction } from "express";
 import { VoucherType } from "@prisma/client";
 import { PurchaseService } from "./purchase.service";
+import { purchaseExportColumns } from "../exports/purchase.export";
+import { exportModuleList, isExportQuery } from "../exports/export-meta";
+import { parseISTDateRange } from "../../core/utils/loc.utils";
+import { exportColumnOptions, exportTotalLabelColumn, selectExportColumns } from "../exports/export-column-selection";
+
+export const getPurchaseExportColumns = (_req: Request, res: Response) => {
+    return res.status(200).json({ success: true, data: exportColumnOptions(purchaseExportColumns) });
+};
 
 export const createPurchase = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -13,6 +21,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             invoiceDate,
             supplierInvoiceDate,
             voucherType,
+            isRcm,
 
             otherReference,
 
@@ -49,6 +58,7 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
             invoiceDate,
             supplierInvoiceDate,
             voucherType: voucherType || VoucherType.PURCHASE,
+            isRcm,
             otherReference,
             roundOffAmount,
             subtotalAmount,
@@ -87,7 +97,13 @@ export const createPurchase = async (req: Request, res: Response, next: NextFunc
 export const getAllPurchases = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;
-        const { page, limit, branchId, status, voucherType, search, path } = (req as any).query;
+        const { page, limit, branchId, status, voucherType, search, path, fromDate, toDate } = (req as any).query;
+        const isExport = isExportQuery(req.query.export);
+        const columns = isExport ? selectExportColumns(purchaseExportColumns, req.query.columns) : undefined;
+        const dateRange = parseISTDateRange(
+            fromDate ? String(fromDate) : undefined,
+            toDate ? String(toDate) : undefined
+        );
 
         const purchases = await PurchaseService.getAllPurchases(actor, { 
             page: Number(page) || 1,
@@ -96,8 +112,23 @@ export const getAllPurchases = async (req: Request, res: Response, next: NextFun
             status,
             voucherType: voucherType as VoucherType,
             search,
-            path
+            path,
+            ...dateRange,
+            export: isExport
         });
+
+        if (isExport) {
+            return exportModuleList(res, {
+                filename: `purchases_${Date.now()}`,
+                title: "PURCHASE REGISTER",
+                sheetName: "Purchase Register",
+                columns,
+                data: purchases.data,
+                totalLabelColumn: exportTotalLabelColumn(columns),
+                period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined,
+                filters: { Search: search, Status: status, "Voucher Type": voucherType, Branch: branchId }
+            });
+        }
 
         return res.status(200).json({
             success: true,
@@ -180,6 +211,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             remarks,
             path,
             applyAdvance,
+            isRcm,
             transport,
             items,
         } = req.body;
@@ -195,6 +227,7 @@ export const updatePurchase = async (req: Request, res: Response, next: NextFunc
             remarks,
             path,
             applyAdvance,
+            isRcm,
             transport,
             items,
         });

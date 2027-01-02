@@ -54,7 +54,7 @@ router.use(authMiddleware);
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups",checkPermission("LEDGER:VIEW") ,getLedgerGroups);
+router.get("/groups",checkPermission("LEDGER:VIEW", "PURCHASE_ORDER:WRITE", "SALES_ORDER:WRITE") ,getLedgerGroups);
 
 /**
  * @openapi
@@ -674,7 +674,7 @@ router.get(
 
 router.get(
     "/gst-ledger",
-    checkPermission("LEDGER:VIEW"),
+    checkPermission("GST_LEDGER:VIEW"),
     getGSTLedger
 )
 
@@ -896,7 +896,7 @@ router.get(
  *       404:
  *         description: Ledger not found
  */
-router.post("/:ledgerId/opening-balance", checkPermission("LEDGER:VIEW"), setOpeningBalance);
+router.post("/:ledgerId/opening-balance", checkPermission("LEDGER:WRITE"), setOpeningBalance);
 
 
 
@@ -945,6 +945,6 @@ router.post("/:ledgerId/opening-balance", checkPermission("LEDGER:VIEW"), setOpe
  *       401:
  *         description: Unauthorized
  */
-router.get("/:ledgerId/statement",checkPermission("LEDGER:VIEW"), getLedgerStatement);
+router.get("/:ledgerId/statement",checkPermission("LEDGER:VIEW", "TRIAL_BALANCE:VIEW"), getLedgerStatement);
 
 export default router;
