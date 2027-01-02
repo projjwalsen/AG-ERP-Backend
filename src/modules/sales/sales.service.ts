@@ -1,4 +1,4 @@
-import { OutstandingType, ProductUnit, TransactionDirection } from "@prisma/client";
+import { OutstandingType, Prisma, ProductUnit, TransactionDirection } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { branchIdFilter } from "../../core/branchAccess.util";
 import { getSalesRegisterSummary } from "../reports/register-summary";
@@ -13,6 +13,7 @@ import { LedgerService } from "../accounting/ledger/ledger.service";
 import { TransactionService } from "../transaction/transac.service";
 import { JournalService } from "../journal/journal.service";
 import { RcmService, readFlag } from "../rcm/rcm.service";
+import { resolveSaleAddresses } from "../agency/agency-address";
 import { buildSaleNarration } from "../../core/utils/narration";
 import {
     attachmentPublicMeta,
@@ -143,6 +144,9 @@ type CreateSalesPayload = {
     transport?: SaleTransportPayload;
     bankAccountId?: string;
     salesOrderId?: string;
+    /** An address of the customer, or "MAIN" for the one on the customer itself. */
+    billingAddressId?: string | null;
+    shippingAddressId?: string | null;
     roundOffAmount?:number;
     isTdsApplicable?: boolean | null;
     tdsPercent?: number | null;
@@ -558,9 +562,11 @@ export class SalesService {
             || await this.generateInvoiceNo(processedItems[0].assetName, "ASSET");
         const isRcm = readFlag(payload.isRcm);
         if (isRcm) await RcmService.assertAccountsExist(prisma);
+        const addresses = await resolveSaleAddresses(prisma, agency, payload);
 
         const sale = await prisma.sale.create({
             data: {
+                ...addresses,
                 salesOrderId: order.id,
                 isRcm,
                 applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
@@ -671,6 +677,8 @@ export class SalesService {
         if(!branch.isActive){
             throw new ApiError("Branch is not active", 400);
         }
+
+        const addresses = await resolveSaleAddresses(prisma, agency, payload);
 
         const bankAccountId = payload.bankAccountId?.trim() || undefined;
         if (bankAccountId) {
@@ -1092,6 +1100,7 @@ export class SalesService {
         */
         const sale = await prisma.sale.create({
             data: {
+                ...addresses,
                 isRcm,
 
                 agencyId: payload.agencyId,
@@ -2387,6 +2396,12 @@ export class SalesService {
             }
 
             /**
+             * The stored addresses belong to the customer, so a new customer clears them.
+             */
+            const addresses = await resolveSaleAddresses(tx, agency, payload);
+            const otherAgency = agencyId !== existingSale.agencyId ? Prisma.DbNull : undefined;
+
+            /**
              * Update master sale
              */
             await tx.sale.update({
@@ -2394,6 +2409,8 @@ export class SalesService {
                     id: saleId
                 },
                 data: {
+                    billingAddress: addresses.billingAddress ?? otherAgency,
+                    shippingAddress: addresses.shippingAddress ?? otherAgency,
 
                     agency: {
                         connect: {

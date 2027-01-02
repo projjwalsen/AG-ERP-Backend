@@ -59,6 +59,8 @@ export type ListSalesOrderQuery = {
     branchId?: string;
 
     status?: SalesOrderStatus;
+    /** Only orders without an invoice. A rejected invoice frees its order again. */
+    uninvoiced?: boolean;
 
     search?: string;
     fromDate?: Date;
@@ -898,6 +900,9 @@ export class SalesOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...(query.uninvoiced && {
+                sales: { none: { status: { not: "REJECTED" as const } } }
             }),
             ...((query.fromDate || query.toDate) && {
                 soDate: {

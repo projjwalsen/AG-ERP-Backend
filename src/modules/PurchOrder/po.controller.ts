@@ -169,6 +169,9 @@ export const listPurchaseOrders = async (
                                     PurchaseOrderStatus
                                 : undefined,
 
+                        uninvoiced:
+                            req.query.uninvoiced === "true",
+
                         search:
                             req.query.search
                                 ? String(

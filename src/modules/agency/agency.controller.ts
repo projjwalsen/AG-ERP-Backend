@@ -12,7 +12,7 @@ export const createAgency = async (req: Request, res: Response, next: NextFuncti
             addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo,
             isTdsApplicable, isTcsApplicable,
             creditPeriodEnabled, creditPeriodDays, creditLimitEnabled, creditLimit,
-            branches
+            addresses, branches
         } = req.body;
 
         const agency = await AgencyService.createAgency(actor, {
@@ -20,7 +20,7 @@ export const createAgency = async (req: Request, res: Response, next: NextFuncti
             addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo,
             creditPeriodEnabled, creditPeriodDays, creditLimitEnabled, creditLimit,
            
-            isTdsApplicable, isTcsApplicable, branches
+            isTdsApplicable, isTcsApplicable, addresses, branches
         });
 
         return res.status(201).json({
@@ -199,7 +199,7 @@ export const updateAgency = async (req: Request, res: Response, next: NextFuncti
             addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo,
             isTdsApplicable, isTcsApplicable,
             creditPeriodEnabled, creditPeriodDays, creditLimitEnabled, creditLimit,
-            branches
+            addresses, branches
         } = req.body;
 
         const agency = await AgencyService.updateAgency(actor, agencyId, {
@@ -207,7 +207,7 @@ export const updateAgency = async (req: Request, res: Response, next: NextFuncti
             addressLine1, addressLine2, city, state, stateCode ,pinCode, panNo,
             isTdsApplicable, isTcsApplicable,
             creditPeriodEnabled, creditPeriodDays, creditLimitEnabled, creditLimit,
-            branches
+            addresses, branches
         });
 
         return res.status(200).json({

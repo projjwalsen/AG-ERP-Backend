@@ -178,6 +178,10 @@ export class SalesToInvMapper {
                 totalTax: formatMoney(row.totalTax)
             }));
 
+        // Invoices without a chosen shipping address keep showing the branch as consignee.
+        const shipTo = sale.shippingAddress;
+        const billTo = sale.billingAddress || sale.agency;
+
         const hasIGST =
             Number(sale.totalIGSTAmount || 0) !== 0;
 
@@ -225,19 +229,21 @@ export class SalesToInvMapper {
             billOfLadingNo: transport.billOfLadingNo || "",
             motorVehicleNo: transport.vehicleOrFlightNo || "",
 
-            consigneeName: sale.branch?.name || "",
-            consigneeAddress: formatAddress(sale.branch),
-            consigneeGSTIN: sale.branch?.gstin || "",
-            consigneePAN: derivePanFromGstin(sale.branch?.gstin),
-            consigneeStateName: sale.branch?.state || "",
-            consigneeStateCode: sale.branch?.stateCode || "",
+            consigneeName: (shipTo ? sale.agency?.name : sale.branch?.name) || "",
+            consigneeAddress: formatAddress(shipTo || sale.branch),
+            consigneeGSTIN: (shipTo ? sale.agency?.gstin : sale.branch?.gstin) || "",
+            consigneePAN: shipTo
+                ? sale.agency?.panNo || ""
+                : derivePanFromGstin(sale.branch?.gstin),
+            consigneeStateName: (shipTo || sale.branch)?.state || "",
+            consigneeStateCode: (shipTo || sale.branch)?.stateCode || "",
 
             buyerName: sale.agency?.name || "",
-            buyerAddress: formatAddress(sale.agency),
+            buyerAddress: formatAddress(billTo),
             buyerGSTIN: sale.agency?.gstin || "",
             buyerPAN: sale.agency?.panNo || "",
-            buyerStateName: sale.agency?.state || "",
-            buyerStateCode: sale.agency?.stateCode || "",
+            buyerStateName: billTo?.state || "",
+            buyerStateCode: billTo?.stateCode || "",
 
             items,
             outputTaxLines,

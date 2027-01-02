@@ -1316,11 +1316,13 @@ export class PurchaseService {
             }
             used.add(source.id);
 
-            const quantity = Number(source.quantity);
-            const purchasePrice = Number(source.purchasePrice);
+            // The vendor's bill can differ from the order, so the invoice values win.
+            const billed = item as { quantity?: unknown; purchasePrice?: unknown };
+            const quantity = Number(billed.quantity ?? source.quantity);
+            const purchasePrice = Number(billed.purchasePrice ?? source.purchasePrice);
             const gstPercent = Number(source.gstPercent || 0);
-            if (quantity <= 0) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
-            if (purchasePrice < 0) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
+            if (!(quantity > 0)) throw new ApiError(`Invalid quantity for ${source.assetName}`, 400);
+            if (!(purchasePrice >= 0)) throw new ApiError(`Invalid price for ${source.assetName}`, 400);
             if (!Number.isFinite(gstPercent) || gstPercent < 0) {
                 throw new ApiError(`Invalid GST percent for ${source.assetName}`, 400);
             }

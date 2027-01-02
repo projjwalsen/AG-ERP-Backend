@@ -60,6 +60,8 @@ export type ListPurchaseOrderQuery = {
     branchId?: string;
 
     status?: PurchaseOrderStatus;
+    /** Only orders without an invoice. A rejected invoice frees its order again. */
+    uninvoiced?: boolean;
 
     search?: string;
     fromDate?: Date;
@@ -942,6 +944,9 @@ export class PurchaseOrderService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+            ...(query.uninvoiced && {
+                purchases: { none: { status: { not: "REJECTED" as const } } }
             }),
             ...((query.fromDate || query.toDate) && {
                 poDate: {
