@@ -12,6 +12,8 @@ import {
     Prisma
 } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { getPurchaseRegisterSummary } from "../reports/register-summary";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
 import { InventoryService } from "../inventory/inventory.service";
@@ -803,13 +805,14 @@ export class PurchaseService {
         const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
+        const branchId = resolveBranchFilter(actor, query?.branchId);
 
         const where: Prisma.PurchaseWhereInput = {
             ...(query?.status && {
                 status: query.status
             }),
-            ...(query?.branchId && {
-                branchId: query.branchId
+            ...(branchId && {
+                branchId
             }),
             ...(query?.voucherType && {
                 voucherType: query.voucherType
@@ -852,7 +855,7 @@ export class PurchaseService {
             })
         }
         
-        const [purchases, total] = await Promise.all([
+        const [purchases, summary] = await Promise.all([
             prisma.purchase.findMany({
                 where,
                 include: {
@@ -924,10 +927,10 @@ export class PurchaseService {
                 ...(isExport ? {} : { skip, take: limit })
             }),
 
-            prisma.purchase.count({
-                where
-            })
+            getPurchaseRegisterSummary(where)
         ]);
+
+        const total = summary.totalInvoices;
 
         return {
             data: purchases.map((purchase) => ({
@@ -970,6 +973,7 @@ export class PurchaseService {
                     )
                 }))
             })),
+            summary,
             meta: {
                 total,
                 page,

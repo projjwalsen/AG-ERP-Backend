@@ -1,14 +1,29 @@
 import { Prisma, PurchaseStatus, SalesStatus, TransactionDirection, TransactionStatus } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { parseDate } from "../../core/utils/loc.utils";
+import { DASHBOARD_PERIODS, resolveDashboardPeriod } from "./dashboard-period";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { getPurchaseRegisterSummary, getSalesRegisterSummary } from "../reports/register-summary";
+import { ReportingService } from "../reports/reporting.service";
 import { prisma } from "../../config/db";
 
+
+type MonthlyTotalRow = { year: number; month: number; amount: unknown };
+
+function monthlyTotals(rows: MonthlyTotalRow[]) {
+    const totals = new Map<string, number>();
+    for (const row of rows) {
+        const month = `${row.year}-${String(row.month).padStart(2, "0")}`;
+        totals.set(month, (totals.get(month) ?? 0) + Number(row.amount));
+    }
+    return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([month, amount]) => ({ month, amount }));
+}
 
 export class KPIService {
 
     static async getDashboardKPIs(
         actor: any,
         query?: {
+            period?: string,
             branchId?: string,
             startDate?: string,
             endDate?: string
@@ -18,38 +33,18 @@ export class KPIService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId = actor.branchAccessType === "ALL"
-            ? query?.branchId
-            : actor.branchId;
+        const branchId = resolveBranchFilter(actor, query?.branchId);
+        const period = resolveDashboardPeriod(query);
+        const { fromDate: startDate, toDate: endDate } = period;
 
-        const startDate =
-            query?.startDate
-                ? parseDate(
-                    query.startDate,
-                    "startDate"
-                )
-                : undefined;
-
-        const endDate =
-            query?.endDate
-                ? parseDate(
-                    query.endDate,
-                    "endDate"
-                )
-                : new Date();
-
-        if (startDate) {
-            startDate.setHours(0, 0, 0, 0);
-        }
-
-        if (endDate) {
-            endDate.setHours(23, 59, 59, 999);
-        }
+        const invoiceDateFilter = startDate || endDate
+            ? { invoiceDate: { ...(startDate && { gte: startDate }), ...(endDate && { lte: endDate }) } }
+            : {};
 
         const dateFilter =
         startDate || endDate
             ? {
-                createdAt: {
+                transactionDate: {
                     ...(startDate && {
                         gte: startDate
                     }),
@@ -67,12 +62,16 @@ export class KPIService {
             sales,
             users,
             inventoryBatches,
-            agencies,
+            outstandingBalances,
             branchRevenue,
             inventories,
-            recentTransactions
+            recentTransactions,
+            monthlyPurchases,
+            monthlySales
         ] = await Promise.all([
             /** ---------- REVENUE -------------- */
+            // Sum every approved inward transaction. Intentionally do not filter paymentThrough:
+            // Cash, Bank, and any other recorded payment type all contribute to revenue.
             prisma.transaction.aggregate({
                 where: {
                     status: TransactionStatus.APPROVED,
@@ -86,37 +85,24 @@ export class KPIService {
             }),
 
             /** ---------- PURCHASES -------------- */
-            prisma.purchase.aggregate({
-                where: {
-                    status: PurchaseStatus.APPROVED,
-
-                    ...(branchId && {
-                        branchId
-                    }),
-
-                    ...dateFilter
-                },
-                _sum: {
-                    grandTotal: true
-                }
+            getPurchaseRegisterSummary({
+                status: PurchaseStatus.APPROVED,
+                ...(branchId && { branchId }),
+                ...invoiceDateFilter
             }),
 
             /** ---------- SALES -------------- */
-            prisma.sale.aggregate({
-                where: {
-                    status: SalesStatus.APPROVED,
-                    ...(branchId && { branchId }),
-                    ...dateFilter
-                },
-                _sum: {
-                    grandTotal: true
-                }
+            getSalesRegisterSummary({
+                status: SalesStatus.APPROVED,
+                ...(branchId && { branchId }),
+                ...invoiceDateFilter
             }),
 
             /** ---------- USERS -------------- */
             prisma.user.count({
                 where: {
                     isActive: true,
+                    ...(branchId && { branchId }),
                 }
             }),
 
@@ -132,13 +118,8 @@ export class KPIService {
                 }
             }),
 
-            /** ---------- AGENCIES -------------- */
-            prisma.agency.findMany({
-                select: {
-                    amountReceivable: true,
-                    amountPayable: true 
-                }
-            }),
+            /** ---------- LEDGER AP / AR AS OF THE SELECTED PERIOD END -------------- */
+            ReportingService.getDashboardOutstandingBalances(actor, branchId, period.startDate, period.endDate),
 
             /** ---------- BRANCH MONTHLY REVENUE -------------- */
             prisma.$queryRaw<
@@ -151,16 +132,16 @@ export class KPIService {
             >`
             SELECT
                 "branchId",
-                EXTRACT(MONTH FROM "createdAt")::int AS month,
-                EXTRACT(YEAR FROM "createdAt")::int AS year,
+                EXTRACT(MONTH FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                EXTRACT(YEAR FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
                 SUM("amount")::numeric AS revenue
             FROM "Transaction"
             WHERE
                 status = 'APPROVED'
                 AND direction = 'INWARD'
                 ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.sql``}
-                ${startDate ? Prisma.sql`AND "createdAt" >= ${startDate}` : Prisma.sql``}
-                ${endDate ? Prisma.sql`AND "createdAt" <= ${endDate}` : Prisma.sql``}
+                ${startDate ? Prisma.sql`AND "transactionDate" >= ${startDate}` : Prisma.sql``}
+                ${endDate ? Prisma.sql`AND "transactionDate" <= ${endDate}` : Prisma.sql``}
             GROUP BY
                 "branchId",
                 year,
@@ -193,7 +174,8 @@ export class KPIService {
 
                     ...(branchId && {
                         branchId
-                    })
+                    }),
+                    ...dateFilter
                 },
                 include: {
                     agency: true,
@@ -201,9 +183,36 @@ export class KPIService {
                 },
                 take: 10,
                 orderBy: {
-                    createdAt: "desc"
+                    transactionDate: "desc"
                 }
-            })
+            }),
+            // Use the same approved invoice totals, branch and IST date bounds as the KPI/register totals.
+            prisma.$queryRaw<MonthlyTotalRow[]>`
+                SELECT
+                    EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
+                    EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                    SUM("grandTotal")::numeric AS amount
+                FROM "Purchase"
+                WHERE status = 'APPROVED'
+                    ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.sql``}
+                    ${startDate ? Prisma.sql`AND "invoiceDate" >= ${startDate}` : Prisma.sql``}
+                    ${endDate ? Prisma.sql`AND "invoiceDate" <= ${endDate}` : Prisma.sql``}
+                GROUP BY year, month
+                ORDER BY year, month
+            `,
+            prisma.$queryRaw<MonthlyTotalRow[]>`
+                SELECT
+                    EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
+                    EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                    SUM("grandTotal")::numeric AS amount
+                FROM "Sale"
+                WHERE status = 'APPROVED'
+                    ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.sql``}
+                    ${startDate ? Prisma.sql`AND "invoiceDate" >= ${startDate}` : Prisma.sql``}
+                    ${endDate ? Prisma.sql`AND "invoiceDate" <= ${endDate}` : Prisma.sql``}
+                GROUP BY year, month
+                ORDER BY year, month
+            `
         ])
 
 
@@ -211,14 +220,6 @@ export class KPIService {
             (sum, batch) => 
                 sum +
                 Number(batch.availableQtyKG) * Number(batch.purchasePrice),
-            0
-        );
-
-        const outstanding = agencies.reduce(
-            (sum, agency) =>
-                sum +
-                Number(agency.amountReceivable) +
-                Number(agency.amountPayable),
             0
         );
 
@@ -245,12 +246,14 @@ export class KPIService {
             await prisma.branch.findMany({
 
                 where: {
-                    isActive: true
+                    isActive: true,
+                    ...(actor.branchAccessType !== "ALL" && { id: branchId })
                 },
 
                 select: {
                     id: true,
-                    name: true
+                    name: true,
+                    code: true
                 },
 
                 orderBy: {
@@ -274,7 +277,7 @@ export class KPIService {
             ];
 
             const branchRevenueChart =
-                branches.map(branch => {
+                branches.filter(branch => !branchId || branch.id === branchId).map(branch => {
 
                     const rows =
                         branchRevenue
@@ -321,20 +324,47 @@ export class KPIService {
                 ),
 
             purchases:
-                Number(
-                    purchases._sum.grandTotal || 0
-                ),
+                purchases.grandTotal,
 
             sales:
-                Number(
-                    sales._sum.grandTotal || 0
-                ),
+                sales.grandTotal,
 
             inventoryValues,
 
-            outstanding,
+            outstanding: outstandingBalances,
 
             users
+        },
+
+        registerSummaries: { purchases, sales },
+        monthlyTrends: {
+            purchases: monthlyTotals(monthlyPurchases),
+            sales: monthlyTotals(monthlySales),
+            revenue: monthlyTotals(branchRevenue.map(row => ({ year: row.year, month: row.month, amount: row.revenue })))
+        },
+        filters: {
+            period: period.period,
+            branchId: branchId || null,
+            startDate: period.startDate || null,
+            endDate: period.endDate || null,
+            timeZone: period.timeZone
+        },
+        filterOptions: {
+            periods: DASHBOARD_PERIODS,
+            branches,
+            allowAllBranches: actor.branchAccessType === "ALL"
+        },
+        metricScopes: {
+            revenue: "PERIOD", purchases: "PERIOD", sales: "PERIOD",
+            recentTransactions: "PERIOD", branchMonthlyRevenue: "PERIOD", monthlyTrends: "PERIOD",
+            inventoryValues: "CURRENT", outstanding: "PERIOD", stockDistribution: "CURRENT", users: "CURRENT"
+        },
+        registerFilters: {
+            branchId: branchId || null,
+            fromDate: period.startDate || null,
+            toDate: period.endDate || null,
+            status: "APPROVED",
+            dateField: "invoiceDate"
         },
 
         branchMonthlyRevenue:
@@ -371,7 +401,8 @@ export class KPIService {
                     txn.paymentThrough,
 
                 createdAt:
-                    txn.createdAt
+                    txn.createdAt,
+                transactionDate: txn.transactionDate
             }))
         }
     }

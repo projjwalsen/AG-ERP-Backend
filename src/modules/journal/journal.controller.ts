@@ -586,7 +586,7 @@ export const listJournals = async (
         );
 
         const result =
-            await JournalService.listJournals({
+            await JournalService.listJournals((req as any).user, {
 
                 page,
 

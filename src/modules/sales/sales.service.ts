@@ -1,5 +1,7 @@
 import { OutstandingType, ProductUnit, TransactionDirection } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { getSalesRegisterSummary } from "../reports/register-summary";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
 import { InventoryService } from "../inventory/inventory.service";
@@ -1358,13 +1360,14 @@ export class SalesService {
         const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
+        const branchId = resolveBranchFilter(actor, query?.branchId);
 
         const where: any = {
             ...(
                 query?.status && { status: query.status }
             ),
             ...(
-                query?.branchId && { branchId: query.branchId }
+                branchId && { branchId }
             ),
             ...((query?.fromDate || query?.toDate) && {
                 invoiceDate: {
@@ -1394,7 +1397,7 @@ export class SalesService {
             )
         };
 
-        const [sales, total] = await Promise.all([
+        const [sales, summary] = await Promise.all([
             prisma.sale.findMany({
                 where,
                 include: {
@@ -1415,13 +1418,14 @@ export class SalesService {
                 },
                 ...(isExport ? {} : { skip, take: limit })
             }),
-            prisma.sale.count({
-                where
-            })
+            getSalesRegisterSummary(where)
         ]);
+
+        const total = summary.totalInvoices;
 
         return {
             data: sales,
+            summary,
             meta: {
                 total,
                 page,

@@ -64,7 +64,7 @@ export const getAllInventoryBatches = async (req: Request, res: Response, next: 
                     data: result.data,
 
                     filters: {
-                        branchId,
+                        branchId: result.filters.branchId,
                         productId,
                         search,
                         isActive
@@ -87,12 +87,13 @@ export const getAllInventoryBatches = async (req: Request, res: Response, next: 
 export const getBranchInventorySummary = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const actor = (req as any).user;
-        const { page, limit, productId, search } = (req as any).query;
+        const { page, limit, productId, branchId, search } = (req as any).query;
         const isExport = (req.query.export as string) === "true" || false;
         const result = await InventoryService.getBranchInventorySummary(actor, {
             page: Number(page) || 1,
             limit: Number(limit) || 10,
             productId,
+            branchId,
             search,
             export: isExport
         });
@@ -115,6 +116,7 @@ export const getBranchInventorySummary = async (req: Request, res: Response, nex
 
                     filters: {
                         productId,
+                        branchId,
                         search
                     }
                 }

@@ -5605,6 +5605,46 @@ export class ReportingService {
         return rows;
     }
 
+    /** AP/AR card values match the closing balances shown by the AP/AR reports. */
+    static async getDashboardOutstandingBalances(
+        actor: any,
+        branchId?: string,
+        startDate?: string,
+        endDate?: string
+    ) {
+        // When Dashboard has a bounded period, reuse the same report calculation
+        // so its KPI exactly matches the AP/AR report's Closing Balance column.
+        if (startDate && endDate) {
+            const [receivablesReport, payablesReport] = await Promise.all([
+                this.getOutstandingReport(actor, { branchId, startDate, endDate, type: "RECEIVABLE" }),
+                this.getOutstandingReport(actor, { branchId, startDate, endDate, type: "PAYABLE" })
+            ]);
+            return {
+                receivable: Number(receivablesReport.summary.closingBalance || 0),
+                payable: Number(payablesReport.summary.closingBalance || 0)
+            };
+        }
+
+        // All history has no selected start/end range: show current as-of balances.
+        const trialBalance = await this.getTrialBalanceReport(actor, {
+            ...(branchId ? { branchId } : {}),
+            ...(endDate ? { endDate } : {}),
+            includeZero: false
+        });
+        const balanceForGroup = (groupName: string, side: "DEBIT" | "CREDIT") => {
+            const group = this.findOutstandingGroupNode(trialBalance.tree || [], groupName);
+            return Number(this.flattenOutstandingLedgers(group).reduce((sum, row) => {
+                const debit = Number(row.closingDebit || 0);
+                const credit = Number(row.closingCredit || 0);
+                return sum + Math.max(side === "DEBIT" ? debit - credit : credit - debit, 0);
+            }, 0).toFixed(2));
+        };
+        return {
+            receivable: balanceForGroup("Sundry Debtors", "DEBIT"),
+            payable: balanceForGroup("Sundry Creditors", "CREDIT")
+        };
+    }
+
     private static istCalendarDate(value: Date) {
         return new Intl.DateTimeFormat("en-CA", {
             timeZone: "Asia/Kolkata",

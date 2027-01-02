@@ -8,6 +8,20 @@ const router = Router();
 
 router.use(authMiddleware);
 
+/**
+ * @openapi
+ * /api/sales/export-columns:
+ *   get:
+ *     summary: List available Sale Register export columns and their default order
+ *     tags: [Sales]
+ *     security:
+ *       - cookieAuth: []
+ *     responses:
+ *       200:
+ *         description: data contains columns (id, label) and defaultColumns (ordered IDs).
+ */
+router.get("/export-columns", checkPermission("SALE:VIEW"), SalesController.getSalesExportColumns);
+
 
 /**
  * @openapi
@@ -238,6 +252,13 @@ router.post(
  *     tags:
  *       - Sales
  *     summary: Get all sales
+ *     description: >
+ *       JSON data includes rows in data, pagination in meta, and a summary across
+ *       every matching invoice. Summary contains totalInvoices, subtotalAmount
+ *       (before GST), gstAmount, grandTotal, cgstAmount, sgstAmount, igstAmount,
+ *       roundOffAmount, tdsAmount, tcsAmount and adjustmentAmount.
+ *       Summary follows every active filter and is independent of pagination.
+ *       For Dashboard reconciliation use status=APPROVED and the same branch/date filters.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -267,6 +288,29 @@ router.post(
  *         schema:
  *           type: string
  *         description: Search by invoice number or agency name.
+ *       - in: query
+ *         name: fromDate
+ *         schema:
+ *           type: string
+ *           format: date
+ *         description: Inclusive invoice-date start at midnight IST.
+ *       - in: query
+ *         name: toDate
+ *         schema:
+ *           type: string
+ *           format: date
+ *         description: Inclusive invoice-date end through the end of the IST day.
+ *       - in: query
+ *         name: export
+ *         schema:
+ *           type: boolean
+ *         description: Export all matching records to XLSX without pagination.
+ *       - in: query
+ *         name: columns
+ *         schema:
+ *           type: string
+ *         example: invoiceDate,invoiceNo,buyer,grandTotal
+ *         description: Comma-separated IDs from /api/sales/export-columns, in export order. Only applies with export=true. Omit for the full register. Empty, unknown or duplicate IDs return HTTP 400.
  *
  *     responses:
  *       200:

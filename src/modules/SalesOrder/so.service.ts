@@ -7,6 +7,7 @@ import {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
 import { RBACService } from "../rbac/rbac.service";
 import { SalesOrderRenderer } from "../../core/utils/SORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
@@ -980,18 +981,8 @@ export class SalesOrderService {
         };
 
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
-
-            where.branchId =
-                actor.branchId;
-
-        } else if (query.branchId) {
-
-            where.branchId =
-                query.branchId;
-        }
+        const branchId = resolveBranchFilter(actor, query.branchId);
+        if (branchId) where.branchId = branchId;
 
 
         const [data, total] =

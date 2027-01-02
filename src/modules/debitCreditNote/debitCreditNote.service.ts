@@ -14,6 +14,7 @@ import { randomUUID } from "crypto";
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { RBACService } from "../rbac/rbac.service";
 import { TransactionService } from "../transaction/transac.service";
@@ -1915,17 +1916,8 @@ export class DebitCreditNoteService {
             ];
         }
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
-            where.branchId =
-                actor.branchId;
-
-        } else if (query.branchId) {
-
-            where.branchId =
-                query.branchId;
-        }
+        const branchId = resolveBranchFilter(actor, query.branchId);
+        if (branchId) where.branchId = branchId;
 
         const [notes, total] =
             await Promise.all([

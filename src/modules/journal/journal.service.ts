@@ -212,6 +212,7 @@ export interface UpdateJournalDto {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 
 const taxHeadNameMatches = (name: string, kind: "TDS" | "TCS") => {
@@ -1747,6 +1748,7 @@ export class JournalService {
     }
 
     static async listJournals(
+        actor: any,
         params: {
             page?: number;
             limit?: number;
@@ -1766,7 +1768,7 @@ export class JournalService {
             page = 1,
             limit = 20,
             search,
-            branchId,
+            branchId: requestedBranchId,
             status,
             journalHeadId,
             agencyId,
@@ -1775,6 +1777,8 @@ export class JournalService {
             toDate,
             export: isExport
         } = params;
+
+        const branchId = resolveBranchFilter(actor, requestedBranchId);
 
         const where: any = {
             ...(branchId && {
@@ -1881,7 +1885,12 @@ export class JournalService {
 
         const [
             total,
-            journals
+            journals,
+            aggregate,
+            outwardAggregate,
+            inwardAggregate,
+            legacyOutwardAggregate,
+            legacyInwardAggregate
         ] = await prisma.$transaction([
 
             prisma.journal.count({
@@ -1966,11 +1975,55 @@ export class JournalService {
                             }
                         }
                     }
-                }) as any)
+                }) as any),
+            prisma.journal.aggregate({
+                where,
+                _sum: {
+                    amount: true,
+                    cgstAmount: true,
+                    sgstAmount: true,
+                    igstAmount: true
+                }
+            }),
+            prisma.journal.aggregate({
+                where: { ...where, direction: JournalDirection.OUTWARD },
+                _sum: { amount: true }
+            }),
+            prisma.journal.aggregate({
+                where: { ...where, direction: JournalDirection.INWARD },
+                _sum: { amount: true }
+            }),
+            // Older journal rows may have a null direction; approval falls back to the head type.
+            prisma.journal.aggregate({
+                where: { ...where, direction: null, journalHead: { type: { in: [JournalHeadType.OUTWARD, JournalHeadType.BOTH] } } },
+                _sum: { amount: true }
+            }),
+            prisma.journal.aggregate({
+                where: { ...where, direction: null, journalHead: { type: JournalHeadType.INWARD } },
+                _sum: { amount: true }
+            })
         ]);
+
+        const totalAmount = Number(aggregate._sum.amount || 0);
+        const gstAmount = Number(aggregate._sum.cgstAmount || 0) +
+            Number(aggregate._sum.sgstAmount || 0) +
+            Number(aggregate._sum.igstAmount || 0);
+        const totalDebitAmount = Number(outwardAggregate._sum.amount || 0) + Number(legacyOutwardAggregate._sum.amount || 0);
+        const totalCreditAmount = Number(inwardAggregate._sum.amount || 0) + Number(legacyInwardAggregate._sum.amount || 0);
 
         return {
             data: journals,
+            summary: {
+                totalJournals: total,
+                totalAmount,
+                totalDebitAmount,
+                totalCreditAmount,
+                cgstAmount: Number(aggregate._sum.cgstAmount || 0),
+                sgstAmount: Number(aggregate._sum.sgstAmount || 0),
+                igstAmount: Number(aggregate._sum.igstAmount || 0),
+                gstAmount,
+                amountIncludingGST: totalAmount + gstAmount
+            },
             meta: {
                 page,
                 limit,

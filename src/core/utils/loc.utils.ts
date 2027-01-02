@@ -1,6 +1,7 @@
 import { LedgerNature } from "@prisma/client";
 import { INDIA_STATE_CODES } from "../../constants/constants"
 import { ApiError } from "../middleware/errorHandler";
+import { parseCalendarDate } from "./date.validation";
 
 export const getGSTStateCode = (stateName?: string): string | null => {
     if(!stateName) return null;
@@ -63,13 +64,12 @@ export function resolveBalanceType(balance: number, nature: LedgerNature): "DR" 
 }
 
 export function parseDate(value: string, field: string): Date {
-    const d = new Date(value);
-    if (isNaN(d.getTime())) throw new ApiError(`Invalid ${field}: "${value}"`, 400);
-    return d;
+    return parseCalendarDate(value, field);
 }
 
 export function parseISTDateRange(fromDate?: string, toDate?: string) {
     const parseBoundary = (value: string, endOfDay: boolean, field: string) => {
+        parseCalendarDate(value, field);
         const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
         const parsed = dateOnly
             ? new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}+05:30`)

@@ -7,6 +7,7 @@ import {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveBranchFilter } from "../../core/utils/branch-filter";
 import { RBACService } from "../rbac/rbac.service";
 import { PurchaseService } from "../purchase/purchase.service";
 import { PurchaseOrderRenderer } from "../../core/utils/PORender";
@@ -1024,18 +1025,8 @@ export class PurchaseOrderService {
         };
 
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
-
-            where.branchId =
-                actor.branchId;
-
-        } else if (query.branchId) {
-
-            where.branchId =
-                query.branchId;
-        }
+        const branchId = resolveBranchFilter(actor, query.branchId);
+        if (branchId) where.branchId = branchId;
 
 
         const [data, total] =

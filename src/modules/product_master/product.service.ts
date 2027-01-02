@@ -1,7 +1,7 @@
 import { ProductType, ProductUnit, ProductUsage } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
-import { convertKGToLTR } from "../../core/utils/density.utils";
+import { assertPositiveDensity, convertKGToLTR } from "../../core/utils/density.utils";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 
 type CreateProductPayload = {
@@ -74,12 +74,7 @@ export class ProductService {
                     ).toFixed(2)
                 );
         }
-        if(payload.density !== undefined && payload.density <= 0){
-            throw new ApiError(
-                "Density must be greater than 0",
-                400
-            )
-        }
+        if (payload.density != null) assertPositiveDensity(payload.density);
 
         /**
          * If operational unit is LTR
@@ -379,15 +374,7 @@ export class ProductService {
 
         const normalizedPrice = payload.sellPricePerUnit !== undefined ? Number(payload.sellPricePerUnit) : undefined;
 
-        if (
-            payload.density !== undefined &&
-            payload.density <= 0
-        ) {
-            throw new ApiError(
-                "Density must be greater than 0",
-                400
-            );
-        }
+        if (payload.density != null) assertPositiveDensity(payload.density);
         const baseUnit =
         payload.baseUnit ||
         existingProduct.baseUnit;
@@ -398,7 +385,8 @@ export class ProductService {
 
         const density =
             payload.density ??
-            Number(existingProduct.density);
+            (existingProduct.density == null ? null : Number(existingProduct.density));
+        if (density != null) assertPositiveDensity(density);
         if (
             (baseUnit === ProductUnit.KG || baseUnit === ProductUnit.MT) &&
             operationalUnit === ProductUnit.LTR &&
