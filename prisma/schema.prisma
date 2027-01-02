@@ -711,6 +711,8 @@ model Purchase {
   @@index([purchaseOrderId])
   @@index([status])
   @@index([path])
+  @@index([status, invoiceDate])
+  @@index([branchId, status, invoiceDate])
   @@unique([branchId, agencyId, invoiceNo])
 }
 
@@ -919,6 +921,8 @@ model Sale {
   @@index([branchId])
   @@index([salesOrderId])
   @@index([status])
+  @@index([status, invoiceDate])
+  @@index([branchId, status, invoiceDate])
   @@index([bankAccountId])
 }
 
@@ -1162,6 +1166,8 @@ model Transaction {
 
   @@index([type])
   @@index([transactionDate])
+  @@index([status, direction, transactionDate])
+  @@index([branchId, status, direction, transactionDate])
   @@index([purchaseOrderId])
   @@index([salesOrderId])
 }
