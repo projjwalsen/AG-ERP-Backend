@@ -12,22 +12,17 @@ export const getDashboardKPIs = async (
         const actor =
             (req as any).user;
 
-        const result =
-            await KPIService.getDashboardKPIs(
-                actor,
-                {
-                    period: req.query.period as string,
+        const query = {
+            period: req.query.period as string,
+            branchId: req.query.branchId as string,
+            startDate: req.query.startDate as string,
+            endDate: req.query.endDate as string
+        };
 
-                    branchId:
-                        req.query.branchId as string,
-
-                    startDate:
-                        req.query.startDate as string,
-
-                    endDate:
-                        req.query.endDate as string
-                }
-            );
+        // Without a section the complete Dashboard is returned.
+        const result = req.query.section === undefined
+            ? await KPIService.getDashboardKPIs(actor, query)
+            : await KPIService.getDashboardSection(actor, query, req.query.section);
 
         return res.status(200).json({
 

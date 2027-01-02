@@ -25,6 +25,9 @@ router.use(authMiddleware);
  *       are current branch snapshots, identified by data.metricScopes.
  *       data.filters reports the resolved period and dates; data.filterOptions
  *       contains period choices, accessible active branches and allowAllBranches.
+ *       With section, only that part is queried and returned, in the same shape
+ *       and always with filters, registerFilters and metricScopes, so clients
+ *       can show each card as soon as its own query finishes.
  *
  *     tags:
  *       - Dashboard
@@ -33,6 +36,13 @@ router.use(authMiddleware);
  *       - bearerAuth: []
  *
  *     parameters:
+ *       - in: query
+ *         name: section
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [filterOptions, revenue, purchases, sales, users, inventoryValues, outstanding, stockDistribution, recentTransactions]
+ *         description: Return a single Dashboard section. Omit for the complete Dashboard.
  *       - in: query
  *         name: period
  *         required: false

@@ -184,16 +184,39 @@ export class TransactionService {
         const [rows, total, paymentGroups] = await Promise.all([
             prisma.transaction.findMany({
                 where,
-                include: {
-                    branch: true,
-                    agency: true,
-                    thirdPartyAgency: true,
-                    sale: true,
-                    purchase: true,
-                    salesOrder: true,
-                    purchaseOrder: true,
-                    allocations: { include: { sale: true, purchase: true } },
-                    createdBy: true
+                select: {
+                    id: true,
+                    transactionNo: true,
+                    advanceRefNo: true,
+                    status: true,
+                    direction: true,
+                    settlementType: true,
+                    suspenseAccount: true,
+                    amount: true,
+                    transactionDate: true,
+                    paymentMode: true,
+                    paymentThrough: true,
+                    transactionRefNo: true,
+                    referenceNo: true,
+                    remarks: true,
+                    createdAt: true,
+                    branch: { select: { id: true, name: true, code: true } },
+                    agency: { select: { id: true, name: true } },
+                    thirdPartyAgency: { select: { id: true, name: true } },
+                    sale: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                    purchase: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                    salesOrder: { select: { id: true, soNo: true, soDate: true } },
+                    purchaseOrder: { select: { id: true, poNo: true, poDate: true } },
+                    allocations: {
+                        select: {
+                            id: true,
+                            sourceType: true,
+                            allocatedAmount: true,
+                            sale: { select: { id: true, invoiceNo: true, invoiceDate: true } },
+                            purchase: { select: { id: true, invoiceNo: true, invoiceDate: true } }
+                        }
+                    },
+                    createdBy: { select: { id: true, name: true } }
                 },
                 orderBy: [{ transactionDate: "desc" }, { id: "desc" }],
                 ...(query?.export ? {} : { skip: (page - 1) * limit, take: limit })

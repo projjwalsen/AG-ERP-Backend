@@ -5597,6 +5597,26 @@ export class ReportingService {
         return rows;
     }
 
+    private static outstandingClosingBalance(
+        tree: any[],
+        groupNames: string[],
+        side: "DEBIT" | "CREDIT"
+    ) {
+        const group = groupNames
+            .map(name => this.findOutstandingGroupNode(tree || [], name))
+            .find(Boolean);
+        const rows = this.flattenOutstandingLedgers(group).filter(row => {
+            const name = String(row.account || row.name || "").trim().toLowerCase();
+            return !groupNames.some(groupName => groupName.toLowerCase() === name);
+        });
+        return Number(rows.reduce((sum, row) => {
+            const debit = Number(row.closingDebit || 0);
+            const credit = Number(row.closingCredit || 0);
+            const value = Number((side === "DEBIT" ? debit - credit : credit - debit).toFixed(2));
+            return sum + value;
+        }, 0).toFixed(2));
+    }
+
     /** AP/AR card values match the closing balances shown by the AP/AR reports. */
     static async getDashboardOutstandingBalances(
         actor: any,
@@ -5604,16 +5624,22 @@ export class ReportingService {
         startDate?: string,
         endDate?: string
     ) {
-        // When Dashboard has a bounded period, reuse the same report calculation
-        // so its KPI exactly matches the AP/AR report's Closing Balance column.
+        // One trial-balance calculation supplies both values. Bounded periods use
+        // the same inputs/sign rules as the AP/AR reports' Closing Balance column.
         if (startDate && endDate) {
-            const [receivablesReport, payablesReport] = await Promise.all([
-                this.getOutstandingReport(actor, { branchId, startDate, endDate, type: "RECEIVABLE" }),
-                this.getOutstandingReport(actor, { branchId, startDate, endDate, type: "PAYABLE" })
-            ]);
+            const trialBalance = await this.getTrialBalanceReport(actor, {
+                ...(branchId ? { branchId } : {}),
+                startDate,
+                endDate,
+                includeZero: false
+            });
             return {
-                receivable: Number(receivablesReport.summary.closingBalance || 0),
-                payable: Number(payablesReport.summary.closingBalance || 0)
+                receivable: this.outstandingClosingBalance(
+                    trialBalance.tree || [], ["Sundry Creditors", "Sundry Creditor"], "CREDIT"
+                ),
+                payable: this.outstandingClosingBalance(
+                    trialBalance.tree || [], ["Sundry Debtors", "Sundry Debtor"], "DEBIT"
+                )
             };
         }
 

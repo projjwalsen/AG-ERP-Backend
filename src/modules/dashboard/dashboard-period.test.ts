@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { resolveDashboardPeriod } from "./dashboard-period";
-import { KPIService } from "./kpi.service";
+import { DASHBOARD_SECTIONS, KPIService } from "./kpi.service";
 import { getDashboardKPIs } from "./kpi.controller";
 import { ReportingService } from "../reports/reporting.service";
 
@@ -213,4 +213,56 @@ test("invoice trend queries retain assigned branch scope and explicit empty seri
         assert.equal(query.values.includes("a"), false);
         assert.equal(query.values.some(value => value instanceof Date), false);
     }
+});
+
+test("each section runs only its own queries and together they match the complete Dashboard", async (t) => {
+    const calls = database(t, {
+        purchases: [{ year: 2025, month: 4, amount: "118" }],
+        sales: [{ year: 2025, month: 4, amount: "118" }],
+        revenue: [{ branchId: "a", year: 2025, month: 4, revenue: "50" }]
+    });
+    const actor = { id: "admin", branchAccessType: "ALL" };
+    const query = { period: "CUSTOM", branchId: "a", startDate: "2025-04-01", endDate: "2025-04-30" };
+    const { branchMonthlyRevenue, ...complete } = await KPIService.getDashboardKPIs(actor, query);
+    assert.equal(branchMonthlyRevenue.length, 1);
+
+    const expectedCalls: Record<string, string[]> = {
+        filterOptions: ["branches"], revenue: ["chart", "revenue"], purchases: ["chart", "purchases"], sales: ["chart", "sales"],
+        users: ["users"], inventoryValues: ["batches"], outstanding: ["outstanding"],
+        stockDistribution: ["inventory"], recentTransactions: ["recent"]
+    };
+    const merged: any = {};
+    for (const section of DASHBOARD_SECTIONS) {
+        for (const name of Object.keys(calls)) delete calls[name];
+        const part: any = await KPIService.getDashboardSection(actor, query, section);
+        assert.deepEqual(Object.keys(calls).sort(), expectedCalls[section], section);
+        assert.deepEqual(part.filters, complete.filters);
+        for (const [key, value] of Object.entries(part)) {
+            merged[key] = ["summary", "monthlyTrends", "registerSummaries"].includes(key) ? { ...merged[key], ...(value as object) } : value;
+        }
+    }
+    assert.deepEqual(merged, complete);
+});
+
+test("sections reject unknown names, anonymous users, and other branches before querying", async (t) => {
+    const calls = database(t);
+    const actor = { id: "user", branchAccessType: "SELECTED", branchId: "b" };
+    for (const section of ["", "unknown", "constructor", ["revenue"]]) {
+        await assert.rejects(KPIService.getDashboardSection(actor, {}, section), /Invalid Dashboard section/);
+    }
+    await assert.rejects(KPIService.getDashboardSection(undefined, {}, "revenue"), /Unauthorized/);
+    await assert.rejects(KPIService.getDashboardSection(actor, { branchId: "a" }, "revenue"), /do not have access/);
+    assert.deepEqual(calls, {});
+});
+
+test("controller returns a single section when one is requested", async (t) => {
+    const full = t.mock.method(KPIService, "getDashboardKPIs", async () => ({}) as any);
+    const get = t.mock.method(KPIService, "getDashboardSection", async (_actor: any, _query: any, section: unknown) => ({ section }) as any);
+    let response: any;
+    await getDashboardKPIs({ user: { id: "admin" }, query: { period: "TODAY", section: "sales" } } as any, {
+        status: () => ({ json: (value: any) => { response = value; } })
+    } as any, (error?: unknown) => { throw error; });
+    assert.equal(full.mock.callCount(), 0);
+    assert.equal(get.mock.calls[0].arguments[1]?.period, "TODAY");
+    assert.equal(response.data.section, "sales");
 });
