@@ -5,8 +5,8 @@
   "main": "src/server.ts",
   "scripts": {
     "dev": "tsx --watch -r tsconfig-paths/register src/server.ts",
-    "build": "tsc",
-    "test": "tsx --test src/modules/reports/trial-balance.utils.test.ts src/modules/reports/journal-chart-trial-balance.test.ts src/modules/import/transaction-import.utils.test.ts src/modules/import/sales-transaction-import.test.ts src/modules/import/excel-import-date.test.ts src/modules/gst/ewaybill.crypto.test.ts src/modules/gst/gstin-details.test.ts src/modules/agency/agency-credit.test.ts src/core/utils/phone-gst.validation.test.ts src/core/middleware/inputValidation.test.ts src/core/utils/branch-filter.test.ts src/modules/exports/export-column-selection.test.ts src/modules/reports/register-summary.test.ts src/modules/dashboard/dashboard-period.test.ts",
+    "build": "prisma generate && tsc",
+    "test": "tsx --test src/modules/reports/trial-balance.utils.test.ts src/modules/reports/journal-chart-trial-balance.test.ts src/modules/import/transaction-import.utils.test.ts src/modules/import/sales-transaction-import.test.ts src/modules/import/excel-import-date.test.ts src/modules/gst/ewaybill.crypto.test.ts src/modules/gst/gstin-details.test.ts src/modules/agency/agency-credit.test.ts src/modules/agency/agency-address.test.ts src/modules/unit/unit.test.ts src/core/utils/phone-gst.validation.test.ts src/core/middleware/inputValidation.test.ts src/core/utils/branch-filter.test.ts src/modules/exports/export-column-selection.test.ts src/modules/reports/register-summary.test.ts src/modules/dashboard/dashboard-period.test.ts",
     "start": "node -r tsconfig-paths/register dist/server.js",
     "seed": "tsx prisma/seed.ts",
     "seed:demo": "tsx src/scripts/seed-demo-data.ts",

@@ -16,6 +16,8 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
             agencyId,
             branchId,
             salesOrderId,
+            billingAddressId,
+            shippingAddressId,
 
             invoiceNo,
             invoiceDate,
@@ -90,6 +92,8 @@ export const createSale = async (req: Request, res: Response, next: NextFunction
 
             bankAccountId,
             salesOrderId,
+            billingAddressId,
+            shippingAddressId,
             applyAdvance,
             isRcm,
 
@@ -217,6 +221,8 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
         const {
             agencyId,
             branchId,
+            billingAddressId,
+            shippingAddressId,
 
             invoiceNo,
             invoiceDate,
@@ -251,6 +257,8 @@ export const updateSale = async (req: Request, res: Response, next: NextFunction
             agencyId,
 
             branchId,
+            billingAddressId,
+            shippingAddressId,
 
             invoiceNo,
 

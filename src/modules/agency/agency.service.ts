@@ -7,6 +7,7 @@ import { LedgerService } from "../accounting/ledger/ledger.service";
 // import { lookupAgencyGstin } from "../gst/ewaybill.client";
 import { emptyGstMetadata, type AgencyGstMetadata } from "../gst/gstin-details";
 import { resolveAgencyCreditTerms } from "./agency-credit";
+import { agencyAddressSelect, readAgencyAddresses, saveAgencyAddresses } from "./agency-address";
 import { readBranchIds, requireActiveBranches, requireAgencyMovable } from "../branch/master-branch";
 import { assignedBranchIds } from "../../core/branchAccess.util";
 
@@ -60,6 +61,9 @@ export type CreateAgencyInput = {
     creditPeriodDays?: number | null;
     creditLimitEnabled?: boolean;
     creditLimit?: number | null;
+
+    /** Extra billing and shipping addresses. */
+    addresses?: unknown;
 
     branches?: AgencyBranchInput[];
 }
@@ -153,6 +157,8 @@ export class AgencyService {
             throw new ApiError("Mobile number must be 10 digits", 400);
         }
 
+        const addresses = readAgencyAddresses(payload.addresses) ?? [];
+
         // Temporarily disabled e-Way Bill GSTIN verification during agency creation.
         // const gstMetadata = normalizeGstin
         //     ? await lookupAgencyGstin(normalizeGstin)
@@ -180,6 +186,8 @@ export class AgencyService {
                     isTdsApplicable: parseYesNo(payload.isTdsApplicable) ?? null,
                     isTcsApplicable: parseYesNo(payload.isTcsApplicable) ?? null,
 
+                    addresses: { create: addresses.map(({ id: _id, ...address }) => address) },
+
                     isActive: true,
                 },
                 select: {
@@ -203,6 +211,7 @@ export class AgencyService {
                     isTcsApplicable: true,
                     isActive: true,
                     createdAt: true,
+                    addresses: agencyAddressSelect,
                 }
             });
 
@@ -325,6 +334,7 @@ export class AgencyService {
                     isTcsApplicable: true,
                     isActive: true,
                     createdAt: true,
+                    addresses: agencyAddressSelect,
                     branches: {
                         select: {
                             id: true,
@@ -432,6 +442,8 @@ export class AgencyService {
                 isActive: true,
                 createdAt: true,
                 updatedAt: true,
+
+                addresses: agencyAddressSelect,
 
                 branches: {
                     select: {
@@ -581,7 +593,11 @@ export class AgencyService {
             };
         }
 
+        const addresses = readAgencyAddresses(payload.addresses);
+
         const updatedAgency = await prisma.$transaction(async (tx) => {
+            if (addresses) await saveAgencyAddresses(tx, agencyId, addresses);
+
              const agency = await tx.agency.update({
                 where: { id: agencyId },
                 data: {
@@ -629,6 +645,7 @@ export class AgencyService {
                     isTcsApplicable: true,
                     isActive: true,
                     updatedAt: true,
+                    addresses: agencyAddressSelect,
                 },
             });
 

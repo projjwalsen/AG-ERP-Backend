@@ -72,6 +72,7 @@ export const branchRules: Record<string, (branchIds: string[]) => Where> = {
     Agency: assigned,
     ProductBranch: own,
     AgencyBranch: own,
+    AgencyAddress: (branchIds) => ({ agency: assigned(branchIds) }),
     AgencyOutstanding: own,
     BankAccount: own,
     Inventory: own,

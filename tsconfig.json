@@ -7,9 +7,9 @@
 
     // Environment Settings
     // See also https://aka.ms/tsconfig/module
-    "module": "Node16",
+    "module": "CommonJS",
     "target": "ES2020",
-    "moduleResolution": "Node16",
+    "moduleResolution": "node",
     "ignoreDeprecations": "6.0",
     // For nodejs:
     "lib": ["ES2020"],
