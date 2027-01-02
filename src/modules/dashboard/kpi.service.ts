@@ -22,7 +22,9 @@ export const DASHBOARD_SECTIONS = [
 export type DashboardSection = typeof DASHBOARD_SECTIONS[number];
 
 type MonthlyTotalRow = { year: number; month: number; amount: unknown };
-type BranchRevenueRow = { branchId: string; month: number; year: number; revenue: number };
+type DailyTotalRow = { date: string; amount: unknown };
+type BucketAmountRow = { bucket: string; amount: unknown };
+type BranchRevenueRow = { branchId: string; bucket: string; revenue: number };
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -33,6 +35,47 @@ function monthlyTotals(rows: MonthlyTotalRow[]) {
         totals.set(month, (totals.get(month) ?? 0) + Number(row.amount));
     }
     return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([month, amount]) => ({ month, amount }));
+}
+
+function usesDailyTrends(period: DashboardScope["period"]) {
+    if (["TODAY", "LAST_MONTH", "LAST_3_MONTHS", "LAST_QUARTER"].includes(period.period)) return true;
+    if (!period.startDate || !period.endDate) return false;
+    const days = (Date.parse(`${period.endDate}T00:00:00Z`) - Date.parse(`${period.startDate}T00:00:00Z`)) / 86_400_000 + 1;
+    return days <= 93;
+}
+
+function dailyTotals(rows: DailyTotalRow[], startDate?: string, endDate?: string) {
+    const totals = new Map(rows.map(row => [row.date, Number(row.amount)]));
+    if (!startDate || !endDate) {
+        return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amount }));
+    }
+    const result: Array<{ date: string; amount: number }> = [];
+    for (let cursor = Date.parse(`${startDate}T00:00:00Z`), end = Date.parse(`${endDate}T00:00:00Z`); cursor <= end; cursor += 86_400_000) {
+        const date = new Date(cursor).toISOString().slice(0, 10);
+        result.push({ date, amount: totals.get(date) ?? 0 });
+    }
+    return result;
+}
+
+function monthlyFromDaily(rows: DailyTotalRow[]) {
+    const totals = new Map<string, number>();
+    for (const row of rows) {
+        const key = row.date.slice(0, 7);
+        totals.set(key, (totals.get(key) || 0) + Number(row.amount));
+    }
+    return [...totals.entries()].filter(([, amount]) => amount !== 0)
+        .sort(([a], [b]) => a.localeCompare(b)).map(([month, amount]) => ({ month, amount }));
+}
+
+function normalizeBuckets(rows: BucketAmountRow[], daily: boolean) {
+    return daily
+        ? rows.map(row => ({ date: row.bucket, amount: row.amount } as DailyTotalRow))
+        : rows.map(row => ({ year: Number(row.bucket.slice(0, 4)), month: Number(row.bucket.slice(5, 7)), amount: row.amount } as MonthlyTotalRow));
+}
+
+function monthYearFromDate(date: string) {
+    const [year, month] = date.slice(0, 10).split("-").map(Number);
+    return { year, month };
 }
 
 /** Validates the request and resolves the branch and date limits shared by every section. */
@@ -80,6 +123,7 @@ function scopeMetadata({ branchId, period }: DashboardScope) {
             recentTransactions: "PERIOD", branchMonthlyRevenue: "PERIOD", monthlyTrends: "PERIOD",
             inventoryValues: "CURRENT", outstanding: "PERIOD", stockDistribution: "CURRENT", users: "CURRENT"
         },
+        trendGranularity: usesDailyTrends(period) ? "DAY" : "MONTH",
         registerFilters: {
             branchId: branchId || null,
             fromDate: period.startDate || null,
@@ -92,6 +136,7 @@ function scopeMetadata({ branchId, period }: DashboardScope) {
 
 async function loadRevenue({ branchWhere, branchSql, transactionDateFilter, period }: DashboardScope) {
     const { fromDate, toDate } = period;
+    const daily = usesDailyTrends(period);
     const [revenue, branchRevenue] = await Promise.all([
         // Sum every approved inward transaction. Intentionally do not filter paymentThrough:
         // Cash, Bank, and any other recorded payment type all contribute to revenue.
@@ -109,8 +154,9 @@ async function loadRevenue({ branchWhere, branchSql, transactionDateFilter, peri
         prisma.$queryRaw<BranchRevenueRow[]>`
             SELECT
                 "branchId",
-                EXTRACT(MONTH FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
-                EXTRACT(YEAR FROM ("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
+                ${daily
+                    ? Prisma.sql`TO_CHAR(("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD')`
+                    : Prisma.sql`TO_CHAR(("transactionDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM')`} AS bucket,
                 SUM("amount")::numeric AS revenue
             FROM "Transaction"
             WHERE
@@ -121,69 +167,103 @@ async function loadRevenue({ branchWhere, branchSql, transactionDateFilter, peri
                 ${toDate ? Prisma.sql`AND "transactionDate" <= ${toDate}` : Prisma.sql``}
             GROUP BY
                 "branchId",
-                year,
-                month
+                bucket
             ORDER BY
-                year,
-                month
+                bucket
         `
     ]);
+    const dailyRows = daily
+        ? [...branchRevenue.reduce((map, row) => map.set(row.bucket, (map.get(row.bucket) || 0) + Number(row.revenue)), new Map<string, number>())]
+            .map(([date, amount]) => ({ date, amount }))
+        : [];
+    const monthlyRows = daily
+        ? []
+        : branchRevenue.map(row => ({ year: Number(row.bucket.slice(0, 4)), month: Number(row.bucket.slice(5, 7)), amount: row.revenue }));
+    const monthlyByBranch = daily
+        ? branchRevenue.reduce((map, row) => {
+            const { year, month } = monthYearFromDate(row.bucket);
+            const key = `${row.branchId}|${year}-${String(month).padStart(2, "0")}`;
+            map.set(key, (map.get(key) || 0) + Number(row.revenue));
+            return map;
+        }, new Map<string, number>())
+        : null;
     return {
         total: Number(revenue._sum.amount || 0),
-        trend: monthlyTotals(branchRevenue.map(row => ({ year: row.year, month: row.month, amount: row.revenue }))),
-        branchRevenue
+        trend: daily ? monthlyFromDaily(dailyTotals(dailyRows, period.startDate, period.endDate)) : monthlyTotals(monthlyRows),
+        dailyTrend: daily ? dailyTotals(dailyRows, period.startDate, period.endDate) : [],
+        daily,
+        branchRevenue: daily
+            ? [...(monthlyByBranch || new Map()).entries()].map(([key, amount]) => {
+                const [branchId, bucket] = key.split("|");
+                const { year, month } = monthYearFromDate(`${bucket}-01`);
+                return { branchId, year, month, revenue: amount };
+            })
+            : branchRevenue.map(row => ({
+                branchId: row.branchId,
+                year: Number(row.bucket.slice(0, 4)),
+                month: Number(row.bucket.slice(5, 7)),
+                revenue: Number(row.revenue)
+            }))
     };
 }
 
 // Invoice trends use the same approved invoice totals, branch and IST date bounds as the KPI/register totals.
 async function loadPurchases({ branchWhere, branchSql, invoiceDateFilter, period }: DashboardScope) {
     const { fromDate, toDate } = period;
+    const daily = usesDailyTrends(period);
     const [summary, monthly] = await Promise.all([
         getPurchaseRegisterSummary({
             status: PurchaseStatus.APPROVED,
             ...branchWhere,
             ...invoiceDateFilter
         }),
-        prisma.$queryRaw<MonthlyTotalRow[]>`
+        prisma.$queryRaw<BucketAmountRow[]>`
             SELECT
-                EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
-                EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                ${daily
+                    ? Prisma.sql`TO_CHAR(("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD')`
+                    : Prisma.sql`TO_CHAR(("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM')`} AS bucket,
                 SUM("grandTotal")::numeric AS amount
             FROM "Purchase"
             WHERE status = 'APPROVED'
                 ${branchSql}
                 ${fromDate ? Prisma.sql`AND "invoiceDate" >= ${fromDate}` : Prisma.sql``}
                 ${toDate ? Prisma.sql`AND "invoiceDate" <= ${toDate}` : Prisma.sql``}
-            GROUP BY year, month
-            ORDER BY year, month
+            GROUP BY bucket
+            ORDER BY bucket
         `
     ]);
-    return { summary, trend: monthlyTotals(monthly) };
+    const normalized = normalizeBuckets(monthly, daily);
+    const dailyTrend = daily ? dailyTotals(normalized as DailyTotalRow[], period.startDate, period.endDate) : [];
+    return { summary, trend: daily ? monthlyFromDaily(dailyTrend) : monthlyTotals(normalized as MonthlyTotalRow[]), dailyTrend, daily };
 }
 
 async function loadSales({ branchWhere, branchSql, invoiceDateFilter, period }: DashboardScope) {
     const { fromDate, toDate } = period;
+    const daily = usesDailyTrends(period);
     const [summary, monthly] = await Promise.all([
         getSalesRegisterSummary({
             status: SalesStatus.APPROVED,
             ...branchWhere,
             ...invoiceDateFilter
         }),
-        prisma.$queryRaw<MonthlyTotalRow[]>`
+        prisma.$queryRaw<BucketAmountRow[]>`
             SELECT
-                EXTRACT(YEAR FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS year,
-                EXTRACT(MONTH FROM ("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata'))::int AS month,
+                ${daily
+                    ? Prisma.sql`TO_CHAR(("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD')`
+                    : Prisma.sql`TO_CHAR(("invoiceDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM')`} AS bucket,
                 SUM("grandTotal")::numeric AS amount
             FROM "Sale"
             WHERE status = 'APPROVED'
                 ${branchSql}
                 ${fromDate ? Prisma.sql`AND "invoiceDate" >= ${fromDate}` : Prisma.sql``}
                 ${toDate ? Prisma.sql`AND "invoiceDate" <= ${toDate}` : Prisma.sql``}
-            GROUP BY year, month
-            ORDER BY year, month
+            GROUP BY bucket
+            ORDER BY bucket
         `
     ]);
-    return { summary, trend: monthlyTotals(monthly) };
+    const normalized = normalizeBuckets(monthly, daily);
+    const dailyTrend = daily ? dailyTotals(normalized as DailyTotalRow[], period.startDate, period.endDate) : [];
+    return { summary, trend: daily ? monthlyFromDaily(dailyTrend) : monthlyTotals(normalized as MonthlyTotalRow[]), dailyTrend, daily };
 }
 
 function loadUsers({ branchWhere }: DashboardScope) {
@@ -289,16 +369,16 @@ async function loadFilterOptions({ actor }: DashboardScope) {
 const sectionLoaders: Record<DashboardSection, (scope: DashboardScope) => Promise<object>> = {
     filterOptions: async scope => ({ filterOptions: await loadFilterOptions(scope) }),
     revenue: async scope => {
-        const { total, trend } = await loadRevenue(scope);
-        return { summary: { revenue: total }, monthlyTrends: { revenue: trend } };
+        const { total, trend, dailyTrend } = await loadRevenue(scope);
+        return { summary: { revenue: total }, monthlyTrends: { revenue: trend }, dailyTrends: { revenue: dailyTrend } };
     },
     purchases: async scope => {
-        const { summary, trend } = await loadPurchases(scope);
-        return { summary: { purchases: summary.grandTotal }, registerSummaries: { purchases: summary }, monthlyTrends: { purchases: trend } };
+        const { summary, trend, dailyTrend } = await loadPurchases(scope);
+        return { summary: { purchases: summary.grandTotal }, registerSummaries: { purchases: summary }, monthlyTrends: { purchases: trend }, dailyTrends: { purchases: dailyTrend } };
     },
     sales: async scope => {
-        const { summary, trend } = await loadSales(scope);
-        return { summary: { sales: summary.grandTotal }, registerSummaries: { sales: summary }, monthlyTrends: { sales: trend } };
+        const { summary, trend, dailyTrend } = await loadSales(scope);
+        return { summary: { sales: summary.grandTotal }, registerSummaries: { sales: summary }, monthlyTrends: { sales: trend }, dailyTrends: { sales: dailyTrend } };
     },
     users: async scope => ({ summary: { users: await loadUsers(scope) } }),
     inventoryValues: async scope => ({ summary: { inventoryValues: await loadInventoryValue(scope) } }),
@@ -360,6 +440,11 @@ export class KPIService {
                 purchases: purchases.trend,
                 sales: sales.trend,
                 revenue: revenue.trend
+            },
+            dailyTrends: {
+                purchases: purchases.dailyTrend,
+                sales: sales.dailyTrend,
+                revenue: revenue.dailyTrend
             },
             filterOptions,
             branchMonthlyRevenue: filterOptions.branches

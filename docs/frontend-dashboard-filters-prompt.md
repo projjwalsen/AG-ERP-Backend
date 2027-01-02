@@ -26,6 +26,20 @@ For `CUSTOM`, send both valid dates and block impossible dates or start > end. F
 
 The Dashboard Revenue KPI is the sum of `amount` for every transaction that is both `APPROVED` and `INWARD`. Include Cash, Bank, and every other `paymentThrough` value; do not add a payment-type filter in the API request or client. Apply the selected period's inclusive Asia/Kolkata date range to `transactionDate`, plus the same selected branch scope. `ALL` includes all history; `LAST_3_MONTHS` is a rolling three-month range ending on the current IST date; `LAST_FINANCIAL_YEAR` is the previous completed April–March year; `CUSTOM` uses the selected inclusive dates. Display this backend KPI value directly rather than recalculating from visible rows or a subset of payment types.
 
+## Revenue, Purchase and Sale overview trends
+
+For `TODAY`, `LAST_MONTH`, `LAST_3_MONTHS`, `LAST_QUARTER`, and Custom ranges of 93 days or fewer, the backend returns `trendGranularity: "DAY"` and fills `dailyTrends` with one point per inclusive IST calendar day, including zero-value days:
+
+```ts
+dailyTrends: {
+  revenue: Array<{ date: string; amount: number }>;
+  purchases: Array<{ date: string; amount: number }>;
+  sales: Array<{ date: string; amount: number }>;
+}
+```
+
+Render the Revenue, Purchase and Sale Overview charts day by day using `dailyTrends` whenever `trendGranularity` is `DAY`. Revenue groups approved inward transaction amounts by `transactionDate`; Purchase and Sale group approved invoice `grandTotal` by `invoiceDate`. Keep the IST date labels stable and show zero for days without matching records. For longer ranges, `trendGranularity` is `MONTH`; continue to use `monthlyTrends` (`{ month, amount }` points). The response keeps `monthlyTrends` populated for compatibility and monthly branch charts. Use the same granularity across the three overview series and do not infer it in the browser from the machine's timezone.
+
 Send an actual `branchId` for an individual branch. Omit `branchId` for All Branches. Never send the text "all", "ALL", "null" or "undefined" as a branch ID. Restricted users are always scoped to their assigned branch by the backend.
 
 Examples:

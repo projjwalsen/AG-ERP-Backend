@@ -6,7 +6,7 @@ Implement these changes in the existing AG-ERP frontend. Inspect the current sha
 
 - Find every editable density field, including Product create/edit, blending composition rows, manufacturing previews and distillation output density. Apply the same shared validator to create, edit, modal, inline and bulk-entry forms.
 - When supplied, density must be a finite number strictly greater than zero. Reject negative numbers, zero, NaN and Infinity, including typed, pasted and programmatically assigned values. Keep decimal precision supported by the backend (up to four decimal places).
-- Optional empty fields should stay empty and be sent as null or omitted, according to the existing API. Never coerce an empty density to zero. Keep existing required-density rules for KG/MT to LTR conversion.
+- On Product create, initialize Density to `1` and applicable GST to `18%`. If either create field is cleared or omitted, the backend applies that same default. Never coerce an empty density to zero. Keep existing required-density rules for KG/MT to LTR conversion.
 - Show an inline error: "Density must be greater than 0." Block save, submit, preview and approval actions while their relevant density fields are invalid. Use numeric input constraints as an aid, with form validation as the source of truth. Do not silently change negative values to positive or replace them with defaults.
 - Display backend HTTP 400 validation messages near the relevant field when possible. Error responses have `{ success: false, message: string }`.
 
@@ -44,6 +44,13 @@ Use the existing API clients for these routes:
 | Journal | `/api/journal/all` |
 | Transactions | `/api/transactions/all` |
 
+## 4. Agency mobile number validation
+
+- Audit Agency create/edit forms and any shared validation used when entering an Agency mobile number.
+- A populated value is valid when it contains exactly 10 digits after trimming and removing spaces or hyphens. The first digit may be any digit from 0 to 9; do not require 6–9. For example, `1234567895` is valid.
+- Empty optional values remain valid. Do not accept letters or a `+91` prefix as part of the 10-digit value.
+- Use the same rule as backend `isValidIndianMobileNumber`. Clear stale inline errors as soon as the field has a valid value, and apply the rule to create, edit and other Agency mobile entry surfaces.
+
 ## Verification
 
-Test negative and zero density via typing and paste, valid decimal density, optional blank density, impossible dates, leap dates, incomplete dates and nested transport dates. Confirm invalid dates never become another day or today's date in requests. On every listed page verify All Branches, each individual branch, restricted user behavior, pagination reset, totals/counts, preserved filters, reset, request races and export scope. Run the frontend's existing typecheck/lint and relevant tests. Report the files changed and any screens that could not be checked.
+Test negative and zero density via typing and paste, valid decimal density, optional blank density, impossible dates, leap dates, incomplete dates and nested transport dates. Confirm invalid dates never become another day or today's date in requests. Verify Agency mobile numbers `1234567895`, `9876543210`, blank, 9 digits, 11 digits, `+91` prefix and alphabetic input. On every listed page verify All Branches, each individual branch, restricted user behavior, pagination reset, totals/counts, preserved filters, reset, request races and export scope. Run the frontend's existing typecheck/lint and relevant tests. Report the files changed and any screens that could not be checked.

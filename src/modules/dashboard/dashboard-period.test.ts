@@ -175,11 +175,11 @@ test("controller passes the period selection through to KPI calculation", async 
 });
 
 
-test("monthly trends use stored grand totals and combine revenue across branches", async (t) => {
+test("short custom periods return IST day trends and preserve monthly summaries", async (t) => {
     const calls = database(t, {
-        purchases: [{ year: 2025, month: 4, amount: "100.1" }, { year: 2025, month: 6, amount: "17.9" }],
-        sales: [{ year: 2025, month: 4, amount: "80" }, { year: 2025, month: 5, amount: "38" }],
-        revenue: [{ branchId: "a", year: 2025, month: 4, revenue: "20" }, { branchId: "b", year: 2025, month: 4, revenue: "30" }]
+        purchases: [{ bucket: "2025-04-01", amount: "100.1" }, { bucket: "2025-06-30", amount: "17.9" }],
+        sales: [{ bucket: "2025-04-01", amount: "80" }, { bucket: "2025-05-02", amount: "38" }],
+        revenue: [{ branchId: "a", bucket: "2025-04-01", revenue: "20" }, { branchId: "b", bucket: "2025-04-01", revenue: "30" }]
     });
     const result = await KPIService.getDashboardKPIs({ id: "admin", branchAccessType: "ALL" }, {
         period: "CUSTOM", startDate: "2025-04-01", endDate: "2025-06-30"
@@ -187,8 +187,15 @@ test("monthly trends use stored grand totals and combine revenue across branches
     assert.deepEqual(result.monthlyTrends.purchases, [{ month: "2025-04", amount: 100.1 }, { month: "2025-06", amount: 17.9 }]);
     assert.deepEqual(result.monthlyTrends.sales, [{ month: "2025-04", amount: 80 }, { month: "2025-05", amount: 38 }]);
     assert.deepEqual(result.monthlyTrends.revenue, [{ month: "2025-04", amount: 50 }]);
+    assert.equal(result.trendGranularity, "DAY");
+    assert.equal(result.dailyTrends.purchases.length, 91);
+    assert.deepEqual(result.dailyTrends.purchases[0], { date: "2025-04-01", amount: 100.1 });
+    assert.deepEqual(result.dailyTrends.purchases[result.dailyTrends.purchases.length - 1], { date: "2025-06-30", amount: 17.9 });
+    assert.equal(result.dailyTrends.revenue.find(point => point.date === "2025-04-01")?.amount, 50);
+    assert.equal(result.dailyTrends.revenue.find(point => point.date === "2025-04-02")?.amount, 0);
     for (const key of ["purchases", "sales", "revenue"] as const) {
         assert.ok(Math.abs(result.monthlyTrends[key].reduce((sum, point) => sum + point.amount, 0) - result.summary[key]) < 0.000001);
+        assert.ok(Math.abs(result.dailyTrends[key].reduce((sum, point) => sum + point.amount, 0) - result.summary[key]) < 0.000001);
     }
     for (const args of calls.chart.slice(1)) {
         const query = Prisma.sql(args[0], ...args.slice(1));
@@ -217,9 +224,9 @@ test("invoice trend queries retain assigned branch scope and explicit empty seri
 
 test("each section runs only its own queries and together they match the complete Dashboard", async (t) => {
     const calls = database(t, {
-        purchases: [{ year: 2025, month: 4, amount: "118" }],
-        sales: [{ year: 2025, month: 4, amount: "118" }],
-        revenue: [{ branchId: "a", year: 2025, month: 4, revenue: "50" }]
+        purchases: [{ bucket: "2025-04-01", amount: "118" }],
+        sales: [{ bucket: "2025-04-01", amount: "118" }],
+        revenue: [{ branchId: "a", bucket: "2025-04-01", revenue: "50" }]
     });
     const actor = { id: "admin", branchAccessType: "ALL" };
     const query = { period: "CUSTOM", branchId: "a", startDate: "2025-04-01", endDate: "2025-04-30" };
@@ -238,7 +245,7 @@ test("each section runs only its own queries and together they match the complet
         assert.deepEqual(Object.keys(calls).sort(), expectedCalls[section], section);
         assert.deepEqual(part.filters, complete.filters);
         for (const [key, value] of Object.entries(part)) {
-            merged[key] = ["summary", "monthlyTrends", "registerSummaries"].includes(key) ? { ...merged[key], ...(value as object) } : value;
+            merged[key] = ["summary", "monthlyTrends", "dailyTrends", "registerSummaries"].includes(key) ? { ...merged[key], ...(value as object) } : value;
         }
     }
     assert.deepEqual(merged, complete);
