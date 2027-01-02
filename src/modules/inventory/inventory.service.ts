@@ -771,6 +771,7 @@ export class InventoryService {
         query?: {
             page?: number;
             limit?: number;
+            branchId?: string;
             productId?: string;
             search?: string;
             export?: boolean;
@@ -787,6 +788,10 @@ export class InventoryService {
         const productWhere: any = {
             ...(query?.productId && {
                 id: query.productId
+            }),
+
+            ...(query?.branchId && {
+                branches: { some: { branchId: query.branchId, isActive: true } }
             }),
 
             ...(query?.search && {
@@ -828,7 +833,8 @@ export class InventoryService {
                 const inventories =
                     await prisma.inventory.findMany({
                         where: {
-                            productId: product.id
+                            productId: product.id,
+                            ...(query?.branchId && { branchId: query.branchId })
                         }
                     });
 

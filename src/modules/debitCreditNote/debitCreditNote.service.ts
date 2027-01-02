@@ -14,6 +14,7 @@ import { randomUUID } from "crypto";
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess, branchIdFilter, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { RBACService } from "../rbac/rbac.service";
 import { TransactionService } from "../transaction/transac.service";
@@ -78,7 +79,7 @@ type UpdateNotePayload = {
     particulars?: NoteParticularPayload[];
 };
 
-type ListNoteQuery = {
+export type ListNoteQuery = {
     page?: number;
     limit?: number;
     search?: string;
@@ -92,6 +93,9 @@ type ListNoteQuery = {
     sourceType?: DebitCreditNoteSourceType;
     type?: DebitCreditNoteType;
     status?: DebitCreditNoteStatus;
+    fromDate?: Date;
+    toDate?: Date;
+    export?: boolean;
 };
 
 /* ============================================================
@@ -208,15 +212,7 @@ export class DebitCreditNoteService {
         actor: any,
         branchId: string
     ) {
-        if (
-            actor.branchAccessType !== "ALL" &&
-            branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "You do not have access to this branch",
-                403
-            );
-        }
+        assertBranchAccess(actor, branchId, "You do not have access to this branch");
     }
 
     /* --------------------------------------------------------
@@ -603,27 +599,7 @@ export class DebitCreditNoteService {
          * branchId missing  -> all branches
          * ============================================================ */
 
-        let branchId: string | undefined;
-
-        if (
-            actor.branchAccessType === "ALL"
-        ) {
-            branchId =
-                query.branchId?.trim() ||
-                undefined;
-
-        } else {
-
-            if (!actor.branchId) {
-                throw new ApiError(
-                    "Actor branch is not configured",
-                    400
-                );
-            }
-
-            branchId =
-                actor.branchId;
-        }
+        const branchId = resolveRequestedBranchId(actor, query.branchId);
 
         /* ============================================================
          * PURCHASE
@@ -939,7 +915,7 @@ export class DebitCreditNoteService {
 
         await this.ensurePermission(
             actor,
-            "SALE:WRITE"
+            "DRCR_NOTE:WRITE"
         );
 
         if (
@@ -1087,7 +1063,7 @@ export class DebitCreditNoteService {
         noteId: string,
         payload: UpdateNotePayload
     ) {
-        await this.ensurePermission(actor, "SALE:WRITE");
+        await this.ensurePermission(actor, "DRCR_NOTE:WRITE");
 
         if (!noteId) {
             throw new ApiError("Note ID is required", 400);
@@ -1326,7 +1302,7 @@ export class DebitCreditNoteService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "DRCR_NOTE:APPROVE"
         );
 
         /*
@@ -1532,13 +1508,14 @@ export class DebitCreditNoteService {
      * entry visible to ledger/trial-balance reports.
      */
     static async approvePendingWithoutPurchase(actor: any) {
-        await this.ensurePermission(actor, "SALE:APPROVE");
+        await this.ensurePermission(actor, "DRCR_NOTE:APPROVE");
 
         const pendingNotes = await prisma.debitCreditNote.findMany({
             where: {
                 status: DebitCreditNoteStatus.PENDING,
                 sourceType: DebitCreditNoteSourceType.PURCHASE,
-                purchaseId: null
+                purchaseId: null,
+                ...branchIdFilter(actor)
             },
             select: { id: true }
         });
@@ -1570,12 +1547,13 @@ export class DebitCreditNoteService {
     /** Backfill accounting for notes approved before voucher posting was
      * enabled for purchase-less or agency-less notes. */
     static async repairApprovedNotesWithoutVoucher(actor: any) {
-        await this.ensurePermission(actor, "SALE:APPROVE");
+        await this.ensurePermission(actor, "DRCR_NOTE:APPROVE");
 
         const notes = await prisma.debitCreditNote.findMany({
             where: {
                 status: DebitCreditNoteStatus.APPROVED,
-                voucherId: null
+                voucherId: null,
+                ...branchIdFilter(actor)
             },
             select: { id: true }
         });
@@ -1629,7 +1607,7 @@ export class DebitCreditNoteService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "DRCR_NOTE:APPROVE"
         );
 
         const note =
@@ -1731,69 +1709,8 @@ export class DebitCreditNoteService {
      * LIST NOTES
      * ======================================================== */
 
-    static async listNotes(
-        actor: any,
-        query: ListNoteQuery = {}
-    ) {
-
-        if (!actor?.id) {
-            throw new ApiError(
-                "Unauthorized",
-                401
-            );
-        }
-
-        const page =
-            Math.max(
-                Number(query.page) || 1,
-                1
-            );
-
-        const limit =
-            Math.max(
-                Number(query.limit) || 10,
-                1
-            );
-
-        const skip =
-            (page - 1) * limit;
-
-        if (
-            query.type &&
-            !Object.values(
-                DebitCreditNoteType
-            ).includes(query.type)
-        ) {
-            throw new ApiError(
-                "Invalid note type",
-                400
-            );
-        }
-
-        if (
-            query.status &&
-            !Object.values(
-                DebitCreditNoteStatus
-            ).includes(query.status)
-        ) {
-            throw new ApiError(
-                "Invalid note status",
-                400
-            );
-        }
-
-        if (
-            query.sourceType &&
-            !Object.values(
-                DebitCreditNoteSourceType
-            ).includes(query.sourceType)
-        ) {
-            throw new ApiError(
-                "Invalid source type",
-                400
-            );
-        }
-
+    /** Filters of the note list. The KPI cards use the same ones. */
+    static listWhere(actor: any, query: ListNoteQuery = {}) {
         const where:
             Prisma.DebitCreditNoteWhereInput = {
 
@@ -1888,6 +1805,13 @@ export class DebitCreditNoteService {
             ...(query.status && {
                 status:
                     query.status
+            }),
+
+            ...((query.fromDate || query.toDate) && {
+                noteDate: {
+                    ...(query.fromDate && { gte: query.fromDate }),
+                    ...(query.toDate && { lte: query.toDate })
+                }
             })
         };
 
@@ -1902,17 +1826,78 @@ export class DebitCreditNoteService {
             ];
         }
 
-        if (
-            actor.branchAccessType !== "ALL"
-        ) {
-            where.branchId =
-                actor.branchId;
+        Object.assign(where, branchIdFilter(actor, query.branchId));
 
-        } else if (query.branchId) {
+        return where;
+    }
 
-            where.branchId =
-                query.branchId;
+    static async listNotes(
+        actor: any,
+        query: ListNoteQuery = {}
+    ) {
+
+        if (!actor?.id) {
+            throw new ApiError(
+                "Unauthorized",
+                401
+            );
         }
+
+        const page =
+            Math.max(
+                Number(query.page) || 1,
+                1
+            );
+
+        const limit =
+            Math.max(
+                Number(query.limit) || 10,
+                1
+            );
+
+        const skip =
+            (page - 1) * limit;
+
+        const isExport =
+            Boolean(query.export);
+
+        if (
+            query.type &&
+            !Object.values(
+                DebitCreditNoteType
+            ).includes(query.type)
+        ) {
+            throw new ApiError(
+                "Invalid note type",
+                400
+            );
+        }
+
+        if (
+            query.status &&
+            !Object.values(
+                DebitCreditNoteStatus
+            ).includes(query.status)
+        ) {
+            throw new ApiError(
+                "Invalid note status",
+                400
+            );
+        }
+
+        if (
+            query.sourceType &&
+            !Object.values(
+                DebitCreditNoteSourceType
+            ).includes(query.sourceType)
+        ) {
+            throw new ApiError(
+                "Invalid source type",
+                400
+            );
+        }
+
+        const where = this.listWhere(actor, query);
 
         const [notes, total] =
             await Promise.all([
@@ -1927,8 +1912,7 @@ export class DebitCreditNoteService {
                         createdAt: "desc"
                     },
 
-                    skip,
-                    take: limit
+                    ...(isExport ? {} : { skip, take: limit })
                 }),
 
                 prisma.debitCreditNote.count({
@@ -1965,7 +1949,7 @@ export class DebitCreditNoteService {
 
         await this.ensurePermission(
             actor,
-            "SALE:VIEW"
+            "DRCR_NOTE:VIEW"
         );
 
         const note =

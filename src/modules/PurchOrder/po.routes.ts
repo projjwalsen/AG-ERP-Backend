@@ -15,10 +15,18 @@ import {
     checkPermission
 } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("PURCHASE_ORDER:VIEW"),
+    ListKpis.purchaseOrderKpis
+);
 
 /**
  * ============================================================
@@ -81,7 +89,7 @@ router.use(authMiddleware);
  */
 router.post(
     "/create",
-    checkPermission("PURCHASE:WRITE"),
+    checkPermission("PURCHASE_ORDER:WRITE"),
     auditLog({ module: "PURCHASE_ORDER", operation: "CREATE", entityType: "PurchaseOrder", entityLabel: "Purchase Order" }),
     createPurchaseOrder
 );
@@ -131,7 +139,7 @@ router.post(
  */
 router.get(
     "/list",
-    checkPermission("PURCHASE:VIEW"),
+    checkPermission("PURCHASE_ORDER:VIEW", "PURCHASE:WRITE", "ADVANCE:WRITE"),
     listPurchaseOrders
 );
 
@@ -162,7 +170,7 @@ router.get(
  */
 router.get(
     "/:purchaseOrderId",
-    checkPermission("PURCHASE:VIEW"),
+    checkPermission("PURCHASE_ORDER:VIEW"),
     getPurchaseOrderById
 );
 
@@ -194,7 +202,7 @@ router.get(
  */
 router.patch(
     "/:purchaseOrderId/approve",
-    checkPermission("PURCHASE:APPROVE"),
+    checkPermission("PURCHASE_ORDER:APPROVE"),
     auditLog({ module: "PURCHASE_ORDER", operation: "APPROVE", entityType: "PurchaseOrder", entityLabel: "Purchase Order" }),
     approvePurchaseOrder
 );
@@ -228,7 +236,7 @@ router.patch(
  */
 router.patch(
     "/:purchaseOrderId/reject",
-    checkPermission("PURCHASE:APPROVE"),
+    checkPermission("PURCHASE_ORDER:APPROVE"),
     auditLog({ module: "PURCHASE_ORDER", operation: "REJECT", entityType: "PurchaseOrder", entityLabel: "Purchase Order" }),
     rejectPurchaseOrder
 );
@@ -275,7 +283,7 @@ router.patch(
  */
 router.get(
     "/:purchaseOrderId/pdf",
-    checkPermission("PURCHASE:VIEW"),
+    checkPermission("PURCHASE_ORDER:VIEW"),
     purchaseOrderPdf
 );
 
@@ -313,7 +321,7 @@ router.get(
  */
 router.get(
     "/:purchaseOrderId/invoice-entry",
-    checkPermission("PURCHASE:VIEW"),
+    checkPermission("PURCHASE_ORDER:VIEW", "PURCHASE:WRITE", "ADVANCE:WRITE"),
     getPurchaseInvoiceEntry
 );
 
@@ -543,7 +551,7 @@ router.get(
 //  */
 // router.post(
 //     "/:purchaseOrderId/create-invoice",
-//     checkPermission("PURCHASE:CREATE"),
+//     checkPermission("PURCHASE:WRITE"),
 //     createPurchaseFromOrder
 // );
 

@@ -3,6 +3,7 @@ import { EntryType, JournalDirection, JournalStatus, PaymentMode, VoucherType } 
 import { randomUUID } from "crypto";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { isAllBranchAccess, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 
 type ImportedRow = {
@@ -221,10 +222,10 @@ export class TrialBalanceLedgerVoucherService {
     static async import(actor: any, ledgerName: string, buffer: Buffer, accept = false, branchId?: string, offsetLedgerName?: string, allowUnlink = false) {
         if (!actor?.id) throw new ApiError("Unauthorized", 401);
         if (!ledgerName.trim()) throw new ApiError("ledgerName is required", 400);
-        if (branchId && actor.branchAccessType !== "ALL" && branchId !== actor.branchId) {
-            throw new ApiError("You do not have access to this branch", 403);
+        const effectiveBranchId = resolveRequestedBranchId(actor, branchId);
+        if (!effectiveBranchId && !isAllBranchAccess(actor)) {
+            throw new ApiError("Select a branch before importing ledger vouchers", 400);
         }
-        const effectiveBranchId = actor.branchAccessType === "ALL" ? branchId : actor.branchId;
         const targetWhere = {
             name: { equals: ledgerName.trim(), mode: "insensitive" as const },
             isActive: true

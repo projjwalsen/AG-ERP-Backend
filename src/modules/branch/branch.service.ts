@@ -1,6 +1,6 @@
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { getGSTStateCode, isValidIndianPincode } from "../../core/utils/loc.utils";
+import { getGSTStateCode, isValidIndianPincode, isValidTenDigitPhone } from "../../core/utils/loc.utils";
 import { normalizeCode } from "../rbac/rbac.service";
 
 type CreateBranchPayload = {
@@ -47,6 +47,9 @@ export class BranchService {
             payload.phnNumber !== "null"
                 ? payload.phnNumber.trim()
         : null;
+        if (normalizedPhnNumber && !isValidTenDigitPhone(normalizedPhnNumber)) {
+            throw new ApiError("Phone number must be 10 digits", 400);
+        }
         const email = payload.email?.trim().toLowerCase();
 
         const existingCode = await prisma.branch.findUnique({
@@ -193,8 +196,8 @@ export class BranchService {
                 /** If actor have branchId === null then its OWNER or Super Acceess
                  *  so If branchAccessType is ALL then also return all branches, otherwise return only assigned branch
                  */
-                ...(actor.branchAccessType === "SELECTED" && actor.branchId
-                    ? { id: actor.branchId }
+                ...(actor.branchAccessType === "SELECTED"
+                    ? { id: { in: actor.branchIds?.length ? actor.branchIds : actor.branchId ? [actor.branchId] : [] } }
                     : {}),
             },
             select: {
@@ -273,6 +276,9 @@ export class BranchService {
             payload.phnNumber !== "null"
                 ? payload.phnNumber.trim()
             : null;
+        if (payload.phnNumber !== undefined && normalizedPhnNumber && !isValidTenDigitPhone(normalizedPhnNumber)) {
+            throw new ApiError("Phone number must be 10 digits", 400);
+        }
         const email = payload.email ? payload.email.trim().toLowerCase() : undefined;
         const normalizedGSTIN = payload.gstin
             ?.trim()

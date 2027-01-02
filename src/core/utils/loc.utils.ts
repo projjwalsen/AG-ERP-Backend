@@ -23,10 +23,12 @@ export const isValidIndianPincode = (
     );
 };
 
-// Indian mobile: 10 digits starting 6-9, optionally prefixed with
-// +91, 91, or 0. Spaces and hyphens are ignored. Blank is allowed
-// (the field is optional); callers decide whether it is required.
-export const INDIAN_MOBILE_REGEX = /^(\+91|91|0)?[6-9]\d{9}$/;
+const compactPhone = (value?: string) =>
+    (value || "").replace(/[\s-]/g, "");
+
+// Indian mobile: exactly 10 digits starting 6-9. Spaces and hyphens
+// are ignored. Blank is allowed (the field is optional).
+export const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
 
 export const isValidIndianMobileNumber = (
     mobileNumber?: string
@@ -35,7 +37,21 @@ export const isValidIndianMobileNumber = (
     if (!mobileNumber?.trim()) return true;
 
     return INDIAN_MOBILE_REGEX.test(
-        mobileNumber.replace(/[\s-]/g, "")
+        compactPhone(mobileNumber)
+    );
+};
+
+// Phone numbers entered anywhere in the ERP must be exactly 10 digits.
+export const TEN_DIGIT_PHONE_REGEX = /^\d{10}$/;
+
+export const isValidTenDigitPhone = (
+    phone?: string
+) => {
+
+    if (!phone?.trim()) return true;
+
+    return TEN_DIGIT_PHONE_REGEX.test(
+        compactPhone(phone)
     );
 };
 
@@ -50,6 +66,28 @@ export function parseDate(value: string, field: string): Date {
     const d = new Date(value);
     if (isNaN(d.getTime())) throw new ApiError(`Invalid ${field}: "${value}"`, 400);
     return d;
+}
+
+export function parseISTDateRange(fromDate?: string, toDate?: string) {
+    const parseBoundary = (value: string, endOfDay: boolean, field: string) => {
+        const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+        const parsed = dateOnly
+            ? new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}+05:30`)
+            : parseDate(value, field);
+        if (Number.isNaN(parsed.getTime())) {
+            throw new ApiError(`Invalid ${field}: "${value}"`, 400);
+        }
+        return parsed;
+    };
+
+    const parsedFromDate = fromDate ? parseBoundary(fromDate, false, "fromDate") : undefined;
+    const parsedToDate = toDate ? parseBoundary(toDate, true, "toDate") : undefined;
+
+    if (parsedFromDate && parsedToDate && parsedFromDate > parsedToDate) {
+        throw new ApiError("fromDate cannot be after toDate", 400);
+    }
+
+    return { fromDate: parsedFromDate, toDate: parsedToDate };
 }
 
 export function getByPath(

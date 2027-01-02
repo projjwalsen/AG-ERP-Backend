@@ -3,6 +3,7 @@ import { EntryType, LedgerNature, LedgerType, Prisma, VoucherType } from "@prism
 import { randomUUID } from "crypto";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 
 type VoucherLine = {
@@ -243,10 +244,7 @@ export class PaymentVoucherRepairService {
         repairPostingIssues = false
     ) {
         if (!actor?.id) throw new ApiError("Unauthorized", 401);
-        if (requestedBranchId && actor.branchAccessType !== "ALL" && requestedBranchId !== actor.branchId) {
-            throw new ApiError("You do not have access to this branch", 403);
-        }
-        const branchId = actor.branchAccessType === "ALL" ? requestedBranchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
         if (!branchId) throw new ApiError("branchId is required for payment voucher reconciliation", 400);
         if (entry && (repairExisting || repairAmbiguous || repairPostingIssues)) {
             throw new ApiError("Create missing vouchers and repair existing postings in separate runs", 400);

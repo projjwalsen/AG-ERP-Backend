@@ -81,7 +81,7 @@ router.use(authMiddleware);
  *       404:
  *         description: Product or batch not found
  */
-router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManufacture);
+router.post("/preview", checkPermission("BLENDING:VIEW"), controller.previewManufacture);
 
 /**
  * @openapi
@@ -149,7 +149,7 @@ router.post("/preview", checkPermission("PRODUCT:VIEW"), controller.previewManuf
  */
 router.post(
     "/manufactures",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("BLENDING:WRITE"),
     auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "Manufacture", entityLabel: "Blending" }),
     controller.createManufacture
 );
@@ -176,7 +176,7 @@ router.post(
  *       200:
  *         description: Manufacturing documents retrieved successfully
  */
-router.get("/manufactures", checkPermission("PRODUCT:VIEW"), controller.listManufactures);
+router.get("/manufactures", checkPermission("BLENDING:VIEW"), controller.listManufactures);
 
 /**
  * @openapi
@@ -261,10 +261,10 @@ router.get("/manufactures", checkPermission("PRODUCT:VIEW"), controller.listManu
  *       404:
  *         description: Manufacturing document not found
  */
-router.get("/manufactures/:manufactureId", checkPermission("PRODUCT:VIEW"), controller.getManufacture);
+router.get("/manufactures/:manufactureId", checkPermission("BLENDING:VIEW"), controller.getManufacture);
 router.patch(
     "/manufactures/:manufactureId",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("BLENDING:WRITE"),
     auditLog({ module: "MANUFACTURING", operation: "UPDATE", entityType: "Manufacture", entityLabel: "Blending" }),
     controller.updateManufacture
 );
@@ -297,7 +297,7 @@ router.patch(
  */
 router.patch(
     "/manufactures/:manufactureId/approve",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("BLENDING:APPROVE"),
     auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "Manufacture", entityLabel: "Blending" }),
     controller.approveManufacture
 );
@@ -333,38 +333,38 @@ router.patch(
  */
 router.patch(
     "/manufactures/:manufactureId/reject",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("BLENDING:APPROVE"),
     auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Manufacture", entityLabel: "Blending" }),
     controller.rejectManufacture
 );
 
 router.post(
     "/distillations",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("DISTILLATION:WRITE"),
     auditLog({ module: "MANUFACTURING", operation: "CREATE", entityType: "Distillation", entityLabel: "Distillation" }),
     distillationController.createDistillation
 );
-router.get("/distillations", checkPermission("PRODUCT:VIEW"), distillationController.listDistillations);
+router.get("/distillations", checkPermission("DISTILLATION:VIEW"), distillationController.listDistillations);
 router.get(
     "/distillations/:distillationId",
-    checkPermission("PRODUCT:VIEW"),
+    checkPermission("DISTILLATION:VIEW"),
     distillationController.getDistillation
 );
 router.post(
     "/distillations/:distillationId/terminate",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("DISTILLATION:WRITE"),
     auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Distillation", entityLabel: "Terminate" }),
     distillationController.terminateDistillation
 );
 router.post(
     "/distillations/:distillationId/reject",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("DISTILLATION:APPROVE"),
     auditLog({ module: "MANUFACTURING", operation: "REJECT", entityType: "Distillation", entityLabel: "Reject" }),
     distillationController.rejectDistillation
 );
 router.post(
     "/distillations/:distillationId/approve",
-    checkPermission("PRODUCT:WRITE"),
+    checkPermission("DISTILLATION:APPROVE"),
     auditLog({ module: "MANUFACTURING", operation: "APPROVE", entityType: "Distillation", entityLabel: "Approve" }),
     distillationController.approveDistillation
 );

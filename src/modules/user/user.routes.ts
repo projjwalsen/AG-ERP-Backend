@@ -89,7 +89,7 @@ router.post(
  */
 router.get(
     "/all",
-    checkPermission("USER:VIEW"),
+    checkPermission("USER:VIEW", "ROLE:VIEW", "ACCESS_LOG:VIEW"),
     userController.getAllUsers
 );
 

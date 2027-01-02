@@ -2,6 +2,7 @@ import { Prisma, PurchaseStatus, SalesStatus, TransactionDirection, TransactionS
 import { ApiError } from "../../core/middleware/errorHandler";
 import { parseDate } from "../../core/utils/loc.utils";
 import { prisma } from "../../config/db";
+import { assignedBranchIds, branchIdFilter, isAllBranchAccess } from "../../core/branchAccess.util";
 
 
 export class KPIService {
@@ -18,9 +19,10 @@ export class KPIService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId = actor.branchAccessType === "ALL"
-            ? query?.branchId
-            : actor.branchId;
+        const branchWhere = branchIdFilter(actor, query?.branchId);
+        const scopedBranchIds = isAllBranchAccess(actor)
+            ? (query?.branchId ? [query.branchId] : [])
+            : (query?.branchId ? [query.branchId] : assignedBranchIds(actor));
 
         const startDate =
             query?.startDate
@@ -77,7 +79,7 @@ export class KPIService {
                 where: {
                     status: TransactionStatus.APPROVED,
                     direction: TransactionDirection.INWARD,
-                    ...(branchId && { branchId }),
+                    ...branchWhere,
                     ...dateFilter
                 },
                 _sum: {
@@ -90,9 +92,7 @@ export class KPIService {
                 where: {
                     status: PurchaseStatus.APPROVED,
 
-                    ...(branchId && {
-                        branchId
-                    }),
+                    ...branchWhere,
 
                     ...dateFilter
                 },
@@ -105,7 +105,7 @@ export class KPIService {
             prisma.sale.aggregate({
                 where: {
                     status: SalesStatus.APPROVED,
-                    ...(branchId && { branchId }),
+                    ...branchWhere,
                     ...dateFilter
                 },
                 _sum: {
@@ -124,7 +124,7 @@ export class KPIService {
             prisma.inventoryBatch.findMany({
                 where: {
                     isActive: true,
-                    ...(branchId && { branchId })
+                    ...branchWhere
                 },
                 select: {
                     availableQtyKG: true,
@@ -158,7 +158,11 @@ export class KPIService {
             WHERE
                 status = 'APPROVED'
                 AND direction = 'INWARD'
-                ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.sql``}
+                ${scopedBranchIds.length === 1
+                    ? Prisma.sql`AND "branchId" = ${scopedBranchIds[0]}`
+                    : scopedBranchIds.length > 1
+                        ? Prisma.sql`AND "branchId" IN (${Prisma.join(scopedBranchIds)})`
+                        : Prisma.sql``}
                 ${startDate ? Prisma.sql`AND "createdAt" >= ${startDate}` : Prisma.sql``}
                 ${endDate ? Prisma.sql`AND "createdAt" <= ${endDate}` : Prisma.sql``}
             GROUP BY
@@ -174,9 +178,7 @@ export class KPIService {
             prisma.inventory.findMany({
 
                 where: {
-                    ...(branchId && {
-                        branchId
-                    })
+                    ...branchWhere
                 },
 
                 include: {
@@ -191,9 +193,7 @@ export class KPIService {
                     status:
                         TransactionStatus.APPROVED,
 
-                    ...(branchId && {
-                        branchId
-                    })
+                    ...branchWhere
                 },
                 include: {
                     agency: true,

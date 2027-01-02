@@ -1,6 +1,7 @@
 import { DebitCreditNoteSourceType, DebitCreditNoteStatus, DebitCreditNoteType, EntryType, JournalDirection, JournalStatus, LedgerNature, LedgerType, OutstandingType, Prisma, PurchaseStatus, SalesStatus, TransactionDirection, TransactionStatus, VoucherType } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess, canAccessBranch, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { parseDate, resolveBalanceType } from "../../core/utils/loc.utils";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { importedTransactionTypeFromPath } from "../import/transaction-import.utils";
@@ -347,21 +348,7 @@ export class ReportingService {
          * ============================================================
          */
 
-        let branchId =
-            actor.branchAccessType === "ALL"
-                ? query?.branchId
-                : actor.branchId;
-
-        if (
-            query?.branchId &&
-            actor.branchAccessType !== "ALL" &&
-            query.branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "You do not have access to this branch",
-                403
-            );
-        }
+        let branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         let branch: {
             id: string;
@@ -1215,6 +1202,19 @@ export class ReportingService {
                                         {
                                             ledger: { category: LedgerType.BANK },
                                             voucher: { voucherType: { in: BANK_VOUCHER_TYPES } }
+                                        },
+                                        // Journals for which a cash or bank
+                                        // account was chosen always count.
+                                        {
+                                            ledger: { category: { in: [LedgerType.CASH, LedgerType.BANK] } },
+                                            voucher: {
+                                                journals: {
+                                                    some: {
+                                                        status: JournalStatus.APPROVED,
+                                                        paymentLedgerId: { not: null }
+                                                    }
+                                                }
+                                            }
                                         }
                                     ]
                                 }
@@ -3954,12 +3954,7 @@ export class ReportingService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        if(
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
-            throw new ApiError("You do not have access to this branch", 403);
-        }
+        assertBranchAccess(actor, branchId, "You do not have access to this branch");
 
         const branch = await prisma.branch.findUnique({
             where: {
@@ -4759,7 +4754,7 @@ export class ReportingService {
             endDate.setHours(23, 59, 59, 999);
         }
 
-        const branchId = actor.branchAccessType === "ALL" ? query?.branchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const sales = await prisma.sale.findMany({
             where: {
@@ -5319,7 +5314,7 @@ export class ReportingService {
             endDate.setHours(23, 59, 59, 999);
         }
 
-        const branchId = actor.branchAccessType === "ALL" ? query?.branchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const transactions = await prisma.transaction.findMany({
             where: {
@@ -5439,10 +5434,7 @@ export class ReportingService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId =
-            actor.branchAccessType === "ALL"
-                ? query?.branchId
-                : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const startDate =
             query?.startDate
@@ -5675,6 +5667,43 @@ export class ReportingService {
         return { startDate: start, endDate: end };
     }
 
+    /**
+     * Closing totals of the Outstanding report without its rows and aging.
+     * Uses the report's own period and ledger selection. Its PAYABLE view lists
+     * Sundry Debtors and its RECEIVABLE view lists Sundry Creditors; here the
+     * figures are named after the group.
+     */
+    static async getOutstandingTotals(actor: any, requestedBranchId?: string) {
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
+        const period = this.resolveOutstandingPeriod();
+        const trialBalance = await this.getTrialBalanceReport(actor, {
+            branchId,
+            startDate: period.startDate,
+            endDate: period.endDate,
+            includeZero: false
+        });
+
+        const closing = (groupNames: string[], sign: number) => {
+            const group = groupNames
+                .map(name => this.findOutstandingGroupNode(trialBalance.tree || [], name))
+                .find(Boolean);
+            const balances = (group ? this.flattenOutstandingLedgers(group) : [])
+                .filter(node => !groupNames.some(name => name.toLowerCase() === String(node.account || node.name || "").trim().toLowerCase()))
+                .map(node => Number((sign * (Number(node.closingDebit || 0) - Number(node.closingCredit || 0))).toFixed(2)))
+                .filter(Boolean);
+            return {
+                count: balances.length,
+                amount: Number(balances.reduce((sum, balance) => sum + balance, 0).toFixed(2))
+            };
+        };
+
+        return {
+            asOn: period.endDate,
+            debtors: closing(["Sundry Debtors", "Sundry Debtor"], 1),
+            creditors: closing(["Sundry Creditors", "Sundry Creditor"], -1)
+        };
+    }
+
     static async getOutstandingReport(
         actor: any,
         query?: {
@@ -5691,10 +5720,7 @@ export class ReportingService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId =
-            actor.branchAccessType === "ALL"
-                ? query?.branchId
-                : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
                 let agency = null;
 

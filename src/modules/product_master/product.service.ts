@@ -38,6 +38,14 @@ type UpdateProductPayload = Partial<CreateProductPayload>;
 
 const HSN_REGEX = /^(\d{4}|\d{6}|\d{8})$/;
 
+const assertApplicableGst = (value: unknown) => {
+    if (value === undefined || value === null || value === "") return;
+    const gst = Number(value);
+    if (!Number.isFinite(gst) || gst < 0) {
+        throw new ApiError("GST % cannot be negative", 400);
+    }
+};
+
 export class ProductService {
 
     static async createProduct(
@@ -105,6 +113,7 @@ export class ProductService {
                 400
             );
         }
+        assertApplicableGst(payload.applicableGST);
         /**
          * Delta --> Preview LTR
          */
@@ -201,32 +210,12 @@ export class ProductService {
         }
     }
 
-    static async getAllProducts(
-        actor: any,
-        query?: {
-            search?: string;
-            productName?: string;
-            category?: string;
-            page?: number;
-            limit?: number;
-            export?: boolean;
-            branchId?: string;
-        }
-    ) {
-        if(!actor?.id){
-            throw new ApiError(
-                "Unauthorized",
-                401
-            )
-        }
-
+    /** Filters of the product list. The KPI cards use the same ones. */
+    static listWhere(query?: { search?: string; productName?: string; category?: string; branchId?: string }) {
         const search = query?.search?.trim();
         const productName = query?.productName?.trim();
         const category = query?.category?.trim();
         const branchId = query?.branchId?.trim();
-        const page     = query?.page  || 1;
-        const limit    = query?.limit || 10;
-        const skip     = (page - 1) * limit;
 
         const where = {
             ...(category && {
@@ -249,6 +238,34 @@ export class ProductService {
                 }
             })
         };
+
+        return where;
+    }
+
+    static async getAllProducts(
+        actor: any,
+        query?: {
+            search?: string;
+            productName?: string;
+            category?: string;
+            page?: number;
+            limit?: number;
+            export?: boolean;
+            branchId?: string;
+        }
+    ) {
+        if(!actor?.id){
+            throw new ApiError(
+                "Unauthorized",
+                401
+            )
+        }
+
+        const page     = query?.page  || 1;
+        const limit    = query?.limit || 10;
+        const skip     = (page - 1) * limit;
+
+        const where = this.listWhere(query);
 
         const total = await prisma.product.count({
             where,
@@ -456,13 +473,11 @@ export class ProductService {
                 400
             );
         }
+        assertApplicableGst(payload.applicableGST);
 
         const branchIds = payload.branchIds || payload.branches || payload.branchId
             ? readBranchIds(payload)
             : null;
-        if (branchIds) {
-            await requireActiveBranches(prisma, branchIds);
-        }
 
         const finalSellPrice =
             normalizedPrice ??

@@ -2,6 +2,7 @@ import { AccessLogStatus, Prisma } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { logger } from "../../config/logger";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { branchIdFilter } from "../../core/branchAccess.util";
 import { AccessLogEntry, AccessLogListQuery } from "./accessLog.types";
 import { sanitizeMetadata } from "./accessLog.utils";
 
@@ -88,14 +89,14 @@ export class AccessLogService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId = actor.branchAccessType === "ALL" ? query.branchId : actor.branchId;
+        const branchWhere = branchIdFilter(actor, query.branchId);
 
         const createdAt: Prisma.DateTimeFilter = {};
         if (query.startDate) createdAt.gte = parseDateInput(query.startDate, "startDate");
         if (query.endDate) createdAt.lte = parseDateInput(query.endDate, "endDate", true);
 
         return {
-            ...(branchId && { branchId }),
+            ...branchWhere,
             ...(query.performedById && { performedById: query.performedById }),
             ...(query.module && { module: query.module.toUpperCase() }),
             ...(query.operation && { operation: query.operation }),

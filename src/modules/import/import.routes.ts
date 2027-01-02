@@ -1,5 +1,7 @@
-import { Router } from "express";
-import { authMiddleware } from "../../core/middleware/auth";
+import { Request, RequestHandler, Router } from "express";
+import { ApiError } from "../../core/middleware/errorHandler";
+import { RBACService } from "../rbac/rbac.service";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { importExcel } from "./multer.import";
 import { auditLog } from "../accessLog";
 import {
@@ -19,6 +21,22 @@ import {
 } from "./import.controller";
 
 const router = Router();
+
+const IMPORT_MODULES = ["PRODUCT", "AGENCY", "PURCHASE", "SALE", "TRANSACTION", "DRCR_NOTE", "JOURNAL", "LEDGER"];
+
+/** An import needs WRITE on every module it creates records in. */
+const requireImportType = (modulesOf: (req: Request) => string[]): RequestHandler => async (req, res, next) => {
+    try {
+        for (const module of modulesOf(req)) {
+            if (!(await RBACService.hasPermission((req as any).user.id, `${module}:WRITE`))) {
+                throw new ApiError("Forbidden: You don't have permission to perform this action", 403);
+            }
+        }
+        next();
+    } catch (error) {
+        next(error);
+    }
+};
 
 /**
  * @openapi
@@ -50,6 +68,7 @@ const router = Router();
 router.post(
     "/import/trial-balance-ledger-vouchers",
     authMiddleware,
+    checkPermission("LEDGER:WRITE"),
     importExcel.single("file"),
     importTrialBalanceLedgerVouchers
 );
@@ -88,6 +107,7 @@ router.post(
 router.post(
     "/import/payment-vouchers/reconcile",
     authMiddleware,
+    checkPermission("TRANSACTION:WRITE"),
     importExcel.single("file"),
     reconcilePaymentVoucherRegister
 );
@@ -119,6 +139,7 @@ router.post(
 router.post(
     "/import/payment-vouchers/subgroup-issues",
     authMiddleware,
+    checkPermission("TRANSACTION:WRITE"),
     importExcel.single("file"),
     listPaymentVoucherSubgroupIssues
 );
@@ -199,6 +220,8 @@ router.post(
     authMiddleware,
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Workbook", entityLabel: "Excel data" }),
     importExcel.single("file"),
+    // The type is a form field, so it is only readable once the upload is parsed.
+    requireImportType((req) => [String(req.body?.type).toUpperCase() === "SALE" ? "SALE" : "PURCHASE"]),
     importWorkbook
 )
 
@@ -242,6 +265,7 @@ router.post(
 router.get(
     "/import/error-report/:reportId",
     authMiddleware,
+    checkPermission(...IMPORT_MODULES.map((module) => `${module}:WRITE`)),
     downloadImportErrorReport
 );
 
@@ -287,6 +311,7 @@ router.post(
 
     authMiddleware,
 
+    checkPermission("PRODUCT:WRITE"),
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Product", entityLabel: "Products" }),
 
     importExcel.single("file"),
@@ -363,6 +388,7 @@ router.post(
 router.post(
     "/agency",
     authMiddleware,
+    checkPermission("AGENCY:WRITE"),
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Agency", entityLabel: "Agencies" }),
     importExcel.single("file"),
     importAgencyWorkbook
@@ -453,6 +479,10 @@ router.post(
 router.post(
     "/import/journal",
     authMiddleware,
+    requireImportType((req) => {
+        const type = String(req.query.type || "JOURNAL").toUpperCase();
+        return type === "BOTH" ? ["TRANSACTION", "JOURNAL"] : [type === "TRANSACTION" ? "TRANSACTION" : "JOURNAL"];
+    }),
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Journal", entityLabel: "Journals" }),
     importExcel.single("file"),
     importJournalWorkbook
@@ -462,6 +492,7 @@ router.post(
 router.post(
     "/import/opening-balance-journals",
     authMiddleware,
+    checkPermission("JOURNAL:WRITE"),
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Journal", entityLabel: "Opening balance journals" }),
     importExcel.single("file"),
     importOpeningBalanceJournalWorkbook
@@ -512,6 +543,7 @@ router.post(
 router.post(
     "/import/tds-assets/reconcile",
     authMiddleware,
+    checkPermission("LEDGER:WRITE"),
     importExcel.single("file"),
     reconcileTdsAssetsWorkbook
 );
@@ -569,6 +601,7 @@ router.post(
 router.post(
     "/import/agency-ledger/reconcile",
     authMiddleware,
+    checkPermission("LEDGER:WRITE"),
     importExcel.single("file"),
     reconcileAgencyLedgerWorkbook
 );
@@ -622,6 +655,7 @@ router.post(
 router.post(
     "/import/agency-ledger/unlink-extras",
     authMiddleware,
+    checkPermission("LEDGER:WRITE"),
     auditLog({ module: "IMPORT", operation: "UPDATE", entityType: "AgencyLedger", entityLabel: "agency ledger extras" }),
     importExcel.single("file"),
     unlinkExtraAgencyLedgerVouchers
@@ -681,6 +715,7 @@ router.post(
 router.post(
     "/import/inward-debit-credit-notes",
     authMiddleware,
+    checkPermission("DRCR_NOTE:WRITE"),
     auditLog({ module: "IMPORT", operation: "IMPORT", entityType: "Journal", entityLabel: "Inward debit/credit notes" }),
     importExcel.single("file"),
     importInwardDebitCreditNoteWorkbook

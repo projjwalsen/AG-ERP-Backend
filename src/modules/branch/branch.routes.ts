@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as branchController from "./branch.controller";
-import { authMiddleware, checkPermission } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 
 const router = Router();
 
@@ -123,7 +124,7 @@ router.post(
  */
 router.get(
     "/all",
-    checkPermission("BRANCH:VIEW"),
+    checkModuleAccess(...LOOKUP_MODULES.branches),
     branchController.getAllBranches
 )
 
@@ -145,7 +146,7 @@ router.get(
  */
 router.get(
     "/selection",
-    checkPermission("BRANCH:VIEW"),
+    // Every form with a branch field needs this; it only returns the user's own branches.
     branchController.getBranchesForSelection
 )
 

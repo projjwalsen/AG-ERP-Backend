@@ -1,6 +1,7 @@
 import { AgencyType, Prisma } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
+import { restrictedBranchId, restrictedBranchIds } from "../../core/branchScope";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
@@ -33,7 +34,11 @@ export function readBranchIds(payload: {
 
 export async function requireActiveBranches(client: DbClient, branchIds: string[]) {
     if (branchIds.length === 0) {
-        throw new ApiError("Select at least one branch", 400);
+        throw new ApiError("Select a branch", 400);
+    }
+    // A product or agency belongs to exactly one branch.
+    if (branchIds.length > 1) {
+        throw new ApiError("Only one branch can be assigned", 400);
     }
 
     const branches = await client.branch.findMany({
@@ -41,7 +46,7 @@ export async function requireActiveBranches(client: DbClient, branchIds: string[
         select: { id: true },
     });
     if (branches.length !== branchIds.length) {
-        throw new ApiError("One or more branches are invalid or inactive", 400);
+        throw new ApiError("The selected branch is invalid or inactive", 400);
     }
     return branchIds;
 }
@@ -65,10 +70,21 @@ export async function resolveAssignmentBranchIds(
     client: DbClient,
     preferredBranchId?: string | null
 ) {
-    if (preferredBranchId) {
+    const branchId = preferredBranchId || restrictedBranchId();
+    if (branchId) {
         const branch = await client.branch.findFirst({
-            where: { id: preferredBranchId, isActive: true },
+            where: { id: branchId, isActive: true },
             select: { id: true },
+        });
+        if (branch) return [branch.id];
+    }
+    const scopedIds = restrictedBranchIds();
+    if (scopedIds.length) {
+        // One branch per product and agency, so a user with several branches gets the first.
+        const branch = await client.branch.findFirst({
+            where: { id: { in: scopedIds }, isActive: true },
+            select: { id: true },
+            orderBy: { createdAt: "asc" },
         });
         if (branch) return [branch.id];
     }
@@ -121,10 +137,73 @@ export async function replaceProductBranches(
     branchIds: string[]
 ) {
     await requireActiveBranches(client, branchIds);
-    await client.productBranch.deleteMany({
-        where: { productId, branchId: { notIn: branchIds } },
-    });
+    const elsewhere = { productId, branchId: { notIn: branchIds } };
+
+    // Moving a product with history would leave its stock and entries in a
+    // branch where the product is no longer visible.
+    if (await client.productBranch.count({ where: elsewhere })) {
+        const used = [
+            await client.inventoryBatch.findFirst({ where: elsewhere, select: { id: true } }),
+            await client.productLedgerEntry.findFirst({
+                where: { productLedger: { productId }, branchId: { notIn: branchIds } }, select: { id: true },
+            }),
+            await client.inventory.findFirst({
+                where: {
+                    ...elsewhere,
+                    OR: [{ currentStockKG: { not: 0 } }, { currentStockLTR: { not: 0 } }],
+                },
+                select: { id: true },
+            }),
+            await client.purchaseItem.findFirst({
+                where: { productId, purchase: { branchId: { notIn: branchIds } } }, select: { id: true },
+            }),
+            await client.salesItem.findFirst({
+                where: { productId, sale: { branchId: { notIn: branchIds } } }, select: { id: true },
+            }),
+            await client.purchaseOrderItem.findFirst({
+                where: { productId, purchaseOrder: { branchId: { notIn: branchIds } } }, select: { id: true },
+            }),
+            await client.salesOrderItem.findFirst({
+                where: { productId, salesOrder: { branchId: { notIn: branchIds } } }, select: { id: true },
+            }),
+        ];
+        if (used.some(Boolean)) {
+            throw new ApiError("Branch cannot be changed: this product already has stock or entries in its current branch", 409);
+        }
+        await client.productBranch.deleteMany({ where: elsewhere });
+        await client.inventory.deleteMany({ where: elsewhere });
+    }
     await assignProductToBranches(client, productId, branchIds);
+}
+
+/** Moving an agency with history would hide its entries from its new branch. */
+export async function requireAgencyMovable(client: DbClient, agencyId: string, branchIds: string[]) {
+    const elsewhere = { agencyId, branchId: { notIn: branchIds } };
+    if (!await client.agencyBranch.count({ where: elsewhere })) return;
+
+    const select = { id: true } as const;
+    const used = [
+        await client.purchase.findFirst({ where: elsewhere, select }),
+        await client.sale.findFirst({ where: elsewhere, select }),
+        await client.transaction.findFirst({
+            where: {
+                branchId: { notIn: branchIds },
+                OR: [{ agencyId }, { thirdPartyAgencyId: agencyId }],
+            },
+            select,
+        }),
+        await client.debitCreditNote.findFirst({ where: elsewhere, select }),
+        await client.journal.findFirst({ where: elsewhere, select }),
+        await client.purchaseOrder.findFirst({ where: elsewhere, select }),
+        await client.salesOrder.findFirst({ where: elsewhere, select }),
+        await client.ledgerEntry.findFirst({
+            where: { branchId: { notIn: branchIds }, ledger: { agencyId } },
+            select,
+        }),
+    ];
+    if (used.some(Boolean)) {
+        throw new ApiError("Branch cannot be changed: this agency already has entries in its current branch", 409);
+    }
 }
 
 export async function assignAgencyToBranches(
@@ -151,11 +230,8 @@ export async function assignImportedProduct(
     productId: string,
     preferredBranchId?: string | null
 ) {
-    // Without a branch on the import, keep any assignment the product already has.
-    if (!preferredBranchId) {
-        const assigned = await client.productBranch.count({ where: { productId, isActive: true } });
-        if (assigned > 0) return;
-    }
+    // One branch per product: an import never adds a second one.
+    if (await client.productBranch.count({ where: { productId } })) return;
     const branchIds = await resolveAssignmentBranchIds(client, preferredBranchId);
     await assignProductToBranches(client, productId, branchIds);
 }
@@ -165,10 +241,7 @@ export async function assignImportedAgency(
     agency: { id: string; type?: AgencyType },
     preferredBranchId?: string | null
 ) {
-    if (!preferredBranchId) {
-        const assigned = await client.agencyBranch.count({ where: { agencyId: agency.id, isActive: true } });
-        if (assigned > 0) return;
-    }
+    if (await client.agencyBranch.count({ where: { agencyId: agency.id } })) return;
     const branchIds = await resolveAssignmentBranchIds(client, preferredBranchId);
     await assignAgencyToBranches(client, agency.id, branchIds);
 }

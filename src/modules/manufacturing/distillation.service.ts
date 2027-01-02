@@ -13,6 +13,7 @@ import {
     VoucherType,
 } from "@prisma/client";
 import { prisma } from "../../config/db";
+import { assertBranchAccess } from "../../core/branchAccess.util";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
@@ -92,9 +93,7 @@ export class DistillationService {
     }
 
     private static branch(actor: any, branchId: string) {
-        if (actor.branchAccessType !== "ALL" && actor.branchId !== branchId) {
-            throw new ApiError("Forbidden: You do not have access to this branch", 403);
-        }
+        assertBranchAccess(actor, branchId, "Forbidden: You do not have access to this branch");
     }
 
     private static async refreshStatus(tx: any, distillation: any) {

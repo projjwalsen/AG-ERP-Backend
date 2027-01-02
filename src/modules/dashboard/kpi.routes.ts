@@ -1,6 +1,6 @@
 import { Router } from "express"
 import * as KPIController from "./kpi.controller"
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 
 const router = Router();
 router.use(authMiddleware);
@@ -62,6 +62,7 @@ router.use(authMiddleware);
 
 router.get(
     "/kpi",
+    checkPermission("DASHBOARD:VIEW"),
     KPIController.getDashboardKPIs
 );
 

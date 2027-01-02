@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as InventoryController from "./inventory.controller";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 
 const router = Router();
 
@@ -47,6 +48,7 @@ router.use(authMiddleware);
  */
 router.get(
     "/batches",
+    checkModuleAccess(...LOOKUP_MODULES.batches),
     InventoryController.getAvailableBatches
 );
 
@@ -99,6 +101,7 @@ router.get(
 
 router.get(
     "/batches/all",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getAllInventoryBatches
 );
 
@@ -246,6 +249,7 @@ router.get(
 
 router.get(
     "/summary",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getBranchInventorySummary
 );
 
@@ -287,6 +291,7 @@ router.get(
 
 router.get(
     "/product/:productId/batch-history",
+    checkPermission("INVENTORY:VIEW"),
     InventoryController.getProductBatchWiseHistory
 )
 

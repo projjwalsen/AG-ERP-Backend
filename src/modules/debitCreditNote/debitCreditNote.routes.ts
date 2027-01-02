@@ -5,10 +5,18 @@ import {
     checkPermission
 } from "../../core/middleware/auth";
 import { auditLog } from "../accessLog";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("DRCR_NOTE:VIEW"),
+    ListKpis.noteKpis
+);
 
 /** "Created Debit/Credit Note PDN/..." — approve may answer with a PDF
  *  instead of JSON, in which case the default description is used. */

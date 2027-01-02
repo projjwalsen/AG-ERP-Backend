@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 import { getSrv1TrialBalanceReport } from "./trial-balance.controller";
 
 const router = Router();
@@ -55,6 +55,9 @@ router.use(authMiddleware);
  *       401:
  *         description: Unauthorized.
  */
-router.get("/", getSrv1TrialBalanceReport);
+router.get(
+    "/",
+    checkPermission("TRIAL_BALANCE:VIEW"),
+    getSrv1TrialBalanceReport);
 
 export default router;

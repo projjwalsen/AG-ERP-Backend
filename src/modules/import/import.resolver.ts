@@ -1,3 +1,5 @@
+import { restrictedBranchId, restrictedBranchIds, restrictedBranchWhere } from "../../core/branchScope";
+import { branchIdFilter } from "../../core/branchAccess.util";
 import { DebitCreditNoteSourceType, DebitCreditNoteStatus, DebitCreditNoteType, EntryType, JournalDirection, JournalStatus, LedgerNature, LedgerType, OutstandingType, PaymentMode, PaymentType, ProductUnit, PurchaseStatus, SalesStatus, SettlementType, TransactionDirection, TransactionStatus, VoucherType } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
@@ -203,7 +205,7 @@ export class ImportResolver {
             .toUpperCase();
 
         const branch = await prisma.branch.findFirst({
-            where: actor?.branchId ? { id: actor.branchId, isActive: true } : { isActive: true },
+            where: { ...restrictedBranchWhere(), isActive: true },
             orderBy: { createdAt: "asc" }
         });
         if (!branch) throw new ApiError("No active branch found", 400);
@@ -433,7 +435,7 @@ export class ImportResolver {
 
         const branch = await prisma.branch.findFirst({
             where: actor?.branchId
-                ? { id: actor.branchId, isActive: true }
+                ? { ...restrictedBranchWhere(), isActive: true }
                 : { isActive: true },
             orderBy: { createdAt: "asc" }
         });
@@ -1347,6 +1349,26 @@ export class ImportResolver {
         dto: GroupedVoucherDTO,
         createIfMissing = true
     ) {
+        // A single-branch user always imports into their own branch.
+        const ownBranchId = restrictedBranchId();
+        if (ownBranchId) {
+            return prisma.branch.findUniqueOrThrow({ where: { id: ownBranchId } });
+        }
+        const ownBranchIds = restrictedBranchIds();
+        if (ownBranchIds.length > 1) {
+            if (!dto.branchName?.trim()) {
+                throw new ApiError("Branch missing in Excel.", 400);
+            }
+            const branch = await prisma.branch.findFirst({
+                where: {
+                    id: { in: ownBranchIds },
+                    isActive: true,
+                    name: { equals: dto.branchName.trim(), mode: "insensitive" },
+                },
+            });
+            if (!branch) throw new ApiError("You do not have access to this branch", 403);
+            return branch;
+        }
 
         if (!dto.branchName?.trim()) {
             throw new ApiError(
@@ -2901,7 +2923,7 @@ export class ImportResolver {
 
         const branch = await prisma.branch.findFirst({
             where: actor?.branchId
-                ? { id: actor.branchId }
+                ? restrictedBranchWhere()
                 : { isActive: true },
             orderBy: { createdAt: "asc" }
         });
@@ -2950,9 +2972,9 @@ export class ImportResolver {
     ): Promise<any> {
 
         const branch = await prisma.branch.findFirst({
-            where: {
-                isActive: true
-            }
+            // undefined leaves the id unfiltered for users with access to all branches.
+            where: { ...restrictedBranchWhere(), isActive: true },
+            orderBy: { createdAt: "asc" }
         });
 
         const agency =
@@ -3313,9 +3335,9 @@ export class ImportResolver {
     ) {
 
         const branch = await prisma.branch.findFirst({
-            where: {
-                isActive: true
-            }
+            // undefined leaves the id unfiltered for users with access to all branches.
+            where: { ...restrictedBranchWhere(), isActive: true },
+            orderBy: { createdAt: "asc" }
         });
 
         if (!branch) {
@@ -3567,7 +3589,7 @@ export class ImportResolver {
             if (agency) {
                 const branch = await prisma.branch.findFirst({
                     where: actor?.branchId
-                        ? { id: actor.branchId, isActive: true }
+                        ? { ...restrictedBranchWhere(), isActive: true }
                         : { isActive: true },
                     orderBy: { createdAt: "asc" }
                 });
@@ -4137,7 +4159,7 @@ export class ImportResolver {
             ? { id: linkedDocument.branchId }
             : await prisma.branch.findFirst({
                 where: actor?.branchId
-                    ? { id: actor.branchId, isActive: true }
+                    ? { ...restrictedBranchWhere(), isActive: true }
                     : { isActive: true },
                 orderBy: { createdAt: "asc" }
             });
@@ -4431,7 +4453,7 @@ export class ImportResolver {
             ? { id: sale.branchId }
             : await prisma.branch.findFirst({
                 where: actor?.branchId
-                    ? { id: actor.branchId }
+                    ? restrictedBranchWhere()
                     : { isActive: true },
                 orderBy: { createdAt: "asc" }
             });
@@ -4828,9 +4850,7 @@ export class ImportResolver {
 
         const saleWhere: any = {
             status: SalesStatus.APPROVED,
-            ...(actor?.branchAccessType !== "ALL" && actor?.branchId
-                ? { branchId: actor.branchId }
-                : {})
+            ...branchIdFilter(actor)
         };
         const saleInclude = {
             agency: true,
@@ -4928,9 +4948,7 @@ export class ImportResolver {
         }
 
         const branch = await prisma.branch.findFirst({
-            where: actor?.branchAccessType === "ALL" || !actor?.branchId
-                ? { isActive: true }
-                : { id: actor.branchId, isActive: true },
+            where: { ...restrictedBranchWhere(), isActive: true },
             orderBy: { createdAt: "asc" }
         });
         if (!branch) {
@@ -5005,9 +5023,7 @@ export class ImportResolver {
 
         const purchaseWhere = {
             status: PurchaseStatus.APPROVED,
-            ...(actor?.branchAccessType !== "ALL" && actor?.branchId
-                ? { branchId: actor.branchId }
-                : {})
+            ...branchIdFilter(actor)
         };
         const purchaseInclude = {
             agency: true,
