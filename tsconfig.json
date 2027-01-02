@@ -13,7 +13,7 @@
     "ignoreDeprecations": "6.0",
     // For nodejs:
     "lib": ["ES2020"],
-    "types": ["node"],
+    "types": ["node", "express", "multer"],
     // and npm install -D @types/node
 
     // Other Outputs
