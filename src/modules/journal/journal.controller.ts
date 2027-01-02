@@ -376,8 +376,13 @@ export const createJournal = async (
             cgstAmount,
             sgstAmount,
             igstAmount,
+            gstPercent,
+            isRcm,
+            referenceSaleId,
+            referencePurchaseId,
             paymentMode,
             paymentThrough,
+            paymentAccountId,
             remarks,
             journalDate,
             isTdsApplicable,
@@ -406,8 +411,13 @@ export const createJournal = async (
                     cgstAmount,
                     sgstAmount,
                     igstAmount,
+                    gstPercent,
+                    isRcm,
+                    referenceSaleId,
+                    referencePurchaseId,
                     paymentMode,
                     paymentThrough,
+                    paymentAccountId,
                     remarks,
                     journalDate,
                     isTdsApplicable,
@@ -463,8 +473,13 @@ export const updateJournal = async (
             cgstAmount,
             sgstAmount,
             igstAmount,
+            gstPercent,
+            isRcm,
+            referenceSaleId,
+            referencePurchaseId,
             paymentMode,
             paymentThrough,
+            paymentAccountId,
             remarks,
             journalDate,
             isTdsApplicable,
@@ -496,8 +511,13 @@ export const updateJournal = async (
                     cgstAmount,
                     sgstAmount,
                     igstAmount,
+                    gstPercent,
+                    isRcm,
+                    referenceSaleId,
+                    referencePurchaseId,
                     paymentMode,
                     paymentThrough,
+                    paymentAccountId,
                     remarks,
                     journalDate
                 }
@@ -540,6 +560,56 @@ export const getJournalById = async (
             message: "Journal retrieved successfully.",
             data: {
                 journal
+            }
+        });
+    }
+
+    catch (error) {
+        next(error);
+    }
+
+};
+
+export const listPaymentAccounts = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+    try {
+        const accounts = await JournalService.listPaymentAccounts(
+            (req as any).user,
+            (req as any).query.branchId as string
+        );
+        return res.status(200).json({ success: true, data: { accounts } });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const listReferenceInvoices = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+) => {
+
+    try {
+
+        const { branchId, search } = (req as any).query;
+
+        const invoices =
+            await JournalService.listReferenceInvoices(
+                (req as any).user,
+                {
+                    branchId: branchId as string,
+                    search: search as string
+                }
+            );
+
+        return res.status(200).json({
+            success: true,
+            message: "Invoices retrieved successfully.",
+            data: {
+                invoices
             }
         });
     }

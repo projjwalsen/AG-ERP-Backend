@@ -7,7 +7,7 @@ import {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { assertBranchAccess, branchIdFilter } from "../../core/branchAccess.util";
 import { RBACService } from "../rbac/rbac.service";
 import { SalesOrderRenderer } from "../../core/utils/SORender";
 import { formatISTDateOnly } from "../../core/utils/loc.utils";
@@ -51,7 +51,7 @@ type CreateSalesOrderPayload = {
     items: SalesOrderItemPayload[];
 };
 
-type ListSalesOrderQuery = {
+export type ListSalesOrderQuery = {
     page?: number;
     limit?: number;
 
@@ -177,7 +177,7 @@ export class SalesOrderService {
 
     private static async ensurePermission(
         actor: any,
-        permission: string
+        permission: string | string[]
     ) {
 
         if (!actor?.id) {
@@ -211,15 +211,7 @@ export class SalesOrderService {
         branchId: string
     ) {
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
-            throw new ApiError(
-                "You do not have access to this branch",
-                403
-            );
-        }
+        assertBranchAccess(actor, branchId, "You do not have access to this branch");
     }
 
 
@@ -421,7 +413,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:WRITE"
+            "SALES_ORDER:WRITE"
         );
 
         if (
@@ -682,7 +674,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "SALES_ORDER:APPROVE"
         );
 
         return prisma.$transaction(
@@ -776,7 +768,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:APPROVE"
+            "SALES_ORDER:APPROVE"
         );
 
         const so =
@@ -854,7 +846,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:VIEW"
+            "SALES_ORDER:VIEW"
         );
 
         const so =
@@ -893,45 +885,8 @@ export class SalesOrderService {
      * LIST
      * ======================================================== */
 
-    static async listSalesOrders(
-        actor: any,
-        query: ListSalesOrderQuery = {}
-    ) {
-
-        await this.ensurePermission(
-            actor,
-            "SALE:VIEW"
-        );
-
-        if (!actor?.id) {
-            throw new ApiError(
-                "Unauthorized",
-                401
-            );
-        }
-
-        const page =
-            Math.max(
-                Number(query.page) || 1,
-                1
-            );
-
-        const limit =
-            Math.min(
-                Math.max(
-                    Number(query.limit) || 10,
-                    1
-                ),
-                100
-            );
-
-        const skip =
-            (page - 1) * limit;
-
-        const isExport =
-            Boolean(query.export);
-
-
+    /** Filters of the sales order list. The KPI cards use the same ones. */
+    static listWhere(actor: any, query: ListSalesOrderQuery = {}) {
         const where:
             Prisma.SalesOrderWhereInput = {
 
@@ -981,8 +936,51 @@ export class SalesOrderService {
         };
 
 
-        const branchId = resolveBranchFilter(actor, query.branchId);
-        if (branchId) where.branchId = branchId;
+        Object.assign(where, branchIdFilter(actor, query.branchId));
+
+        return where;
+    }
+
+    static async listSalesOrders(
+        actor: any,
+        query: ListSalesOrderQuery = {}
+    ) {
+
+        await this.ensurePermission(
+            actor,
+            ["SALES_ORDER:VIEW", "SALE:WRITE", "ADVANCE:WRITE"]
+        );
+
+        if (!actor?.id) {
+            throw new ApiError(
+                "Unauthorized",
+                401
+            );
+        }
+
+        const page =
+            Math.max(
+                Number(query.page) || 1,
+                1
+            );
+
+        const limit =
+            Math.min(
+                Math.max(
+                    Number(query.limit) || 10,
+                    1
+                ),
+                100
+            );
+
+        const skip =
+            (page - 1) * limit;
+
+        const isExport =
+            Boolean(query.export);
+
+
+        const where = this.listWhere(actor, query);
 
 
         const [data, total] =
@@ -1502,7 +1500,7 @@ export class SalesOrderService {
 
         await this.ensurePermission(
             actor,
-            "SALE:VIEW"
+            "SALES_ORDER:VIEW"
         );
 
         if (!actor?.id) {

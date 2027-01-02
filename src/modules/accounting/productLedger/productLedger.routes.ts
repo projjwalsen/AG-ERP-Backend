@@ -5,7 +5,7 @@ import {
     getProductStock,
     getAllProductLedgers,
 } from "./productLedger.controller";
-import { authMiddleware } from "../../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../../core/middleware/auth";
 
 
 const router = Router();
@@ -117,6 +117,7 @@ router.use(authMiddleware);
  */
 router.get(
     "/",
+    checkPermission("PRODUCT_LEDGER:VIEW"),
     getAllProductLedgers
 );
 
@@ -301,6 +302,7 @@ router.get(
  */
 router.get(
     "/:productId/detail",
+    checkPermission("PRODUCT_LEDGER:VIEW"),
     getProductLedgerDetail
 );
 
@@ -460,6 +462,7 @@ router.get(
  */
 router.get(
     "/:productId/full-history",
+    checkPermission("PRODUCT_LEDGER:VIEW"),
     getProductLedgerFullHistory
 );
 
@@ -528,6 +531,7 @@ router.get(
  */
 router.get(
     "/:productId/stock",
+    checkPermission("PRODUCT_LEDGER:VIEW"),
     getProductStock
 );
 

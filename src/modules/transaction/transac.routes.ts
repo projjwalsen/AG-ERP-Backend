@@ -1,10 +1,30 @@
-import { Router } from "express";
+import { RequestHandler, Router } from "express";
+import { RBACService } from "../rbac/rbac.service";
 import * as TransactionController from "./transac.controller";
 import { authMiddleware, checkPermission } from "../../core/middleware/auth";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("TRANSACTION:VIEW"),
+    ListKpis.transactionKpis
+);
+
+/** A user with only the Advances module sees advance entries, not every transaction. */
+const limitToAdvances: RequestHandler = async (req, _res, next) => {
+    try {
+        const actor = (req as any).user;
+        actor.advancesOnly = !(await RBACService.hasPermission(actor.id, "TRANSACTION:VIEW"));
+        next();
+    } catch (error) {
+        next(error);
+    }
+};
 
 
 /**
@@ -75,6 +95,7 @@ router.use(authMiddleware);
 
 router.get(
     "/invoices",
+    checkPermission("TRANSACTION:VIEW"),
     TransactionController.getOutstandingInvoices
 );
 
@@ -247,13 +268,13 @@ router.post(
  */
 router.post(
     "/advance",
-    checkPermission("TRANSACTION:WRITE"),
+    checkPermission("ADVANCE:WRITE"),
     TransactionController.createAdvanceTransaction
 );
 
 router.get(
     "/advances/applicable",
-    checkPermission("TRANSACTION:VIEW"),
+    checkPermission("TRANSACTION:VIEW", "ADVANCE:VIEW", "PURCHASE:WRITE", "SALE:WRITE"),
     TransactionController.previewApplicableAdvances
 );
 
@@ -330,7 +351,8 @@ router.get(
  */
 router.get(
     "/all",
-    checkPermission("TRANSACTION:VIEW"),
+    checkPermission("TRANSACTION:VIEW", "ADVANCE:VIEW"),
+    limitToAdvances,
     TransactionController.getAllTransactions
 );
 
@@ -394,7 +416,8 @@ router.get(
  */
 router.get(
     "/:transactionId",
-    checkPermission("TRANSACTION:VIEW"),
+    checkPermission("TRANSACTION:VIEW", "ADVANCE:VIEW"),
+    limitToAdvances,
     TransactionController.getTransactionById
 );
 
@@ -615,6 +638,7 @@ router.patch(
 
 router.post(
     "/preview-fifo",
+    checkPermission("TRANSACTION:VIEW"),
     TransactionController.previewFIFOAllocation
 );
 

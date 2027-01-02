@@ -90,10 +90,10 @@ export const getBranchInventorySummary = async (req: Request, res: Response, nex
         const { page, limit, productId, branchId, search } = (req as any).query;
         const isExport = (req.query.export as string) === "true" || false;
         const result = await InventoryService.getBranchInventorySummary(actor, {
+            branchId,
             page: Number(page) || 1,
             limit: Number(limit) || 10,
             productId,
-            branchId,
             search,
             export: isExport
         });

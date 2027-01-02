@@ -1,9 +1,11 @@
-import { UserStatus } from "@prisma/client";
+import { Prisma, UserStatus } from "@prisma/client";
 import { Request, Response, NextFunction } from "express";
 import { AUTH_COOKIE_NAME } from "../utils/cookie.util";
 import { ApiError } from "./errorHandler";
 import { verifyAuthToken } from "../utils/jwt.util";
 import { prisma } from "../../config/db";
+import { applyBranchAccess } from "./branchAccess";
+import { canAccessBranch } from "../branchAccess.util";
 
 type TokenData = {
   userId: string;
@@ -49,6 +51,9 @@ export const authMiddleware = async (
             isActive: true,
           },
         },
+        assignedBranches: {
+          select: { branchId: true },
+        },
       },
     });
 
@@ -71,12 +76,19 @@ export const authMiddleware = async (
      * - Normal user uses branchAccessType = SELECTED
      */
 
+    const branchIds = [
+      ...new Set(
+        (user.assignedBranches || []).map((row) => row.branchId).concat(user.branchId ? [user.branchId] : [])
+      ),
+    ];
+
     (req as any).user = {
       id: user.id,
       name: user.name,
       email: user.email,
 
       branchId: user.branchId,
+      branchIds,
 
       branchAccessType: user.branchAccessType,
 
@@ -89,7 +101,7 @@ export const authMiddleware = async (
         : null,
     };
 
-    return next();
+    return await applyBranchAccess(req, next);
   } catch (error) {
     if (error instanceof ApiError) {
       return next(error);
@@ -99,7 +111,7 @@ export const authMiddleware = async (
   }
 };
 
-export const checkPermission = (permKey: string) => {
+const requireGrant = (permission: Prisma.PermissionWhereInput) => {
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const actor = (req as any).user;
@@ -115,10 +127,7 @@ export const checkPermission = (permKey: string) => {
                         isActive: true,
                         rolePermissions: {
                             some: {
-                                permission: {
-                                    key: permKey,
-                                    isActive: true,
-                                }
+                                permission: { ...permission, isActive: true }
                             }
                         }
                     }
@@ -142,6 +151,12 @@ export const checkPermission = (permKey: string) => {
     }
 }
 
+/** Passes when the user holds any one of the given permission keys. */
+export const checkPermission = (...keys: string[]) => requireGrant({ key: { in: keys } });
+
+/** Passes when the user holds any permission in one of the given modules. */
+export const checkModuleAccess = (...modules: string[]) => requireGrant({ module: { in: modules } });
+
 
 export const checkBranchAccess = (fieldName = "branchId") => {
     return async (req: Request, res: Response, next: NextFunction) => {
@@ -160,7 +175,7 @@ export const checkBranchAccess = (fieldName = "branchId") => {
         return next();
       }
 
-      if(actor.branchId !== branchId) {
+      if(!canAccessBranch(actor, branchId)) {
         return next(new ApiError("Forbidden: You don't have access to this branch", 403));
       }
 

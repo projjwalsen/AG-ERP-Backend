@@ -6,6 +6,7 @@ import { parseISTDateRange } from "../../core/utils/loc.utils";
 import { PurchaseService } from "../purchase/purchase.service";
 import { SalesService } from "../sales/sales.service";
 import { KPIService } from "../dashboard/kpi.service";
+import { ReportingService } from "./reporting.service";
 
 const admin = { id: "admin", branchAccessType: "ALL" };
 const branchUser = { id: "user", branchAccessType: "SELECTED", branchId: "a" };
@@ -78,7 +79,7 @@ function mockDatabase(t: TestContext) {
     stub(t, prisma.transaction, "findMany", async () => []);
     stub(t, prisma.user, "count", async () => 0);
     stub(t, prisma.inventoryBatch, "findMany", async () => []);
-    stub(t, prisma.agencyOutstanding, "aggregate", async () => ({ _sum: { amount: null } }));
+    stub(t, ReportingService, "getDashboardOutstandingBalances", async () => ({ receivable: 0, payable: 0 }));
     stub(t, prisma.inventory, "findMany", async () => []);
     stub(t, prisma.branch, "findMany", async () => []);
     stub(t, prisma, "$queryRaw", async () => []);
@@ -120,7 +121,7 @@ for (const register of registers) {
         for (const input of [
             { actor: admin, query: { branchId: "a", startDate: "2025-04-30", endDate: "2025-04-30" } },
             { actor: admin, query: { startDate: "2025-04-30", endDate: "2025-04-30" } },
-            { actor: branchUser, query: { branchId: "b", startDate: "2025-04-30", endDate: "2025-04-30" } },
+            { actor: branchUser, query: { startDate: "2025-04-30", endDate: "2025-04-30" } },
             { actor: admin, query: {} },
             { actor: admin, query: { startDate: "2025-05-01" } },
             { actor: admin, query: { endDate: "2025-04-30" } }
@@ -173,6 +174,6 @@ test("Dashboard rejects invalid and reversed dates before querying the database"
     const calls = mockDatabase(t);
     await assert.rejects(KPIService.getDashboardKPIs(admin, { startDate: "2025-04-31" }), /Invalid/);
     await assert.rejects(KPIService.getDashboardKPIs(admin, { startDate: "2025-05-01", endDate: "2025-04-30" }), /cannot be after/);
-    await assert.rejects(KPIService.getDashboardKPIs({ id: "user", branchAccessType: "SELECTED" }), /No branch assigned/);
+    await assert.rejects(KPIService.getDashboardKPIs({ id: "user", branchAccessType: "SELECTED" }), /No branch is assigned/);
     assert.equal(calls.length, 0);
 });

@@ -5,7 +5,7 @@ export const createUser = async (req: Request, res: Response, next: NextFunction
     try {
         const actor = (req as any).user;
         const {
-            name, email, phone, password, branchAccessType, branchId
+            name, email, phone, password, branchAccessType, branchId, branchIds
         } = req.body;
 
         const user = await UserService.createUser(actor, {
@@ -14,7 +14,8 @@ export const createUser = async (req: Request, res: Response, next: NextFunction
             phone,
             password,
             branchAccessType,
-            branchId
+            branchId,
+            branchIds,
         });
 
         return res.status(201).json({
@@ -74,7 +75,7 @@ export const updateUser = async (req: Request, res: Response, next: NextFunction
         const { userId } = (req as any).params;
 
         const {
-            name, email, phone, branchAccessType, branchId
+            name, email, phone, branchAccessType, branchId, branchIds
         } = req.body;
 
         const user = await UserService.updateUser(actor, userId, {
@@ -82,7 +83,8 @@ export const updateUser = async (req: Request, res: Response, next: NextFunction
             email,
             phone,
             branchAccessType,
-            branchId
+            branchId,
+            branchIds,
         });
 
         return res.status(200).json({

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as BankController from "./bank.controller";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 
 const router = Router();
 router.use(authMiddleware);
@@ -53,6 +54,7 @@ router.use(authMiddleware);
  */
 router.post(
     "/create",
+    checkPermission("BRANCH:WRITE"),
     BankController.createBankAccount
 );
 
@@ -86,6 +88,7 @@ router.post(
  */
 router.get(
     "/get-all",
+    checkPermission("BRANCH:VIEW"),
     BankController.getAllBankAccounts
 );
 
@@ -118,6 +121,7 @@ router.get(
  */
 router.get(
     "/branch/:branchId",
+    checkModuleAccess(...LOOKUP_MODULES.bankAccounts),
     BankController.getBranchBankAccounts
 );
 
@@ -150,6 +154,7 @@ router.get(
  */
 router.get(
     "/:bankAccountId",
+    checkPermission("BRANCH:VIEW"),
     BankController.getBankAccountById
 );
 
@@ -204,6 +209,7 @@ router.get(
  */
 router.put(
     "/update/:bankAccountId",
+    checkPermission("BRANCH:WRITE"),
     BankController.updateBankAccount
 );
 
@@ -250,6 +256,7 @@ router.put(
  */
 router.patch(
     "/:bankAccountId/status",
+    checkPermission("BRANCH:WRITE"),
     BankController.toggleBankAccountStatus
 );
 

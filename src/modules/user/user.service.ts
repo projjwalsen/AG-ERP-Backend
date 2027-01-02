@@ -2,7 +2,63 @@ import { BranchAccessType, UserStatus } from "@prisma/client";
 import { prisma } from "../../config/db";
 import bcrypt from "bcryptjs";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assignedBranchIds, isAllBranchAccess } from "../../core/branchAccess.util";
 import { isValidTenDigitPhone } from "../../core/utils/loc.utils";
+
+const branchSelect = {
+  id: true,
+  name: true,
+  code: true,
+  gstin: true,
+  stateCode: true,
+  isActive: true,
+} as const;
+
+function requestedBranchIds(payload: {
+  branchAccessType?: BranchAccessType;
+  branchId?: string | null;
+  branchIds?: string[] | null;
+}, fallback: string[] = []) {
+  const fromList = Array.isArray(payload.branchIds)
+    ? payload.branchIds.map((id) => String(id).trim()).filter(Boolean)
+    : [];
+  const ids = [...new Set(fromList.length ? fromList : payload.branchId ? [payload.branchId] : fallback)];
+  return ids;
+}
+
+function mapAssigned(user: any) {
+  const branches = (user.assignedBranches || [])
+    .map((row: any) => row.branch)
+    .filter(Boolean);
+  const unique = [...new Map(branches.map((branch: any) => [branch.id, branch])).values()];
+  const primary = unique.find((branch: any) => branch.id === user.branchId) || unique[0] || user.branch || null;
+  return {
+    ...user,
+    branch: primary,
+    branchId: primary?.id || user.branchId || null,
+    branchIds: unique.map((branch: any) => branch.id),
+    branches: unique,
+  };
+}
+
+async function assertAssignableBranches(actor: any, branchIds: string[]) {
+  if (!branchIds.length) {
+    throw new ApiError("Select at least one branch", 400);
+  }
+  if (!isAllBranchAccess(actor)) {
+    const allowed = new Set(assignedBranchIds(actor));
+    if (branchIds.some((id) => !allowed.has(id))) {
+      throw new ApiError("You cannot give a user access to a branch you cannot access", 403);
+    }
+  }
+  const branches = await prisma.branch.findMany({
+    where: { id: { in: branchIds }, isActive: true },
+    select: { id: true },
+  });
+  if (branches.length !== branchIds.length) {
+    throw new ApiError("One or more branches are invalid or inactive", 400);
+  }
+}
 
 export class UserService {
   static async createUser(
@@ -14,6 +70,7 @@ export class UserService {
       password: string;
       branchAccessType?: BranchAccessType;
       branchId?: string;
+      branchIds?: string[];
     }
   ) {
     if (!actor?.id) {
@@ -44,42 +101,21 @@ export class UserService {
 
     const branchAccessType =
       payload.branchAccessType || BranchAccessType.SELECTED;
+    const branchIds = branchAccessType === BranchAccessType.SELECTED
+      ? requestedBranchIds(payload)
+      : [];
 
-    const finalBranchId =
-      branchAccessType === BranchAccessType.SELECTED
-        ? payload.branchId
-        : null;
-
-    if (branchAccessType === BranchAccessType.SELECTED && !finalBranchId) {
-      throw new ApiError(
-        "Branch ID is required for SELECTED branch access type",
-        400
-      );
-    }
-
-    if (branchAccessType === BranchAccessType.ALL && payload.branchId) {
-      throw new ApiError("ALL branch access user should not have branchId", 400);
-    }
-
-    if (finalBranchId) {
-      const branch = await prisma.branch.findFirst({
-        where: {
-          id: finalBranchId,
-          isActive: true,
-        },
-        select: { id: true },
-      });
-
-      if (!branch) {
-        throw new ApiError("Invalid branch ID provided", 400);
-      }
+    if (branchAccessType === BranchAccessType.SELECTED) {
+      await assertAssignableBranches(actor, branchIds);
+    } else if (!isAllBranchAccess(actor)) {
+      throw new ApiError("You cannot give a user access to all branches", 403);
     }
 
     const passwordHash = await bcrypt.hash(payload.password, 10);
 
     const user = await prisma.user.create({
       data: {
-        branchId:finalBranchId,
+        branchId: branchIds[0] || null,
 
         name: payload.name,
         email: normalizedEmail,
@@ -90,6 +126,9 @@ export class UserService {
         isActive: true,
         branchAccessType,
         createdById: actor.id,
+        assignedBranches: branchIds.length
+          ? { create: branchIds.map((branchId) => ({ branchId })) }
+          : undefined,
       },
       select: {
         id: true,
@@ -101,18 +140,12 @@ export class UserService {
         status: true,
         isActive: true,
         createdAt: true,
-        branch: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            isActive: true,
-          },
-        },
+        branch: { select: branchSelect },
+        assignedBranches: { select: { branch: { select: branchSelect } } },
       },
     });
 
-    return user;
+    return mapAssigned(user);
   }
 
   static async updateUser(
@@ -124,6 +157,7 @@ export class UserService {
       email?: string;
       branchAccessType?: BranchAccessType;
       branchId?: string | null;
+      branchIds?: string[];
     }
   ) {
     const existingUser = await prisma.user.findUnique({
@@ -140,32 +174,19 @@ export class UserService {
 
     const branchAccessType =
       payload.branchAccessType || existingUser.branchAccessType;
+    const existingAssignments = await prisma.userBranch.findMany({
+      where: { userId },
+      select: { branchId: true },
+    });
+    const currentIds = existingAssignments.map((row) => row.branchId);
+    const branchIds = branchAccessType === BranchAccessType.SELECTED
+      ? requestedBranchIds(payload, currentIds.length ? currentIds : existingUser.branchId ? [existingUser.branchId] : [])
+      : [];
 
-    const finalBranchId =
-      branchAccessType === BranchAccessType.SELECTED
-        ? payload.branchId ?? existingUser.branchId
-        : null;
-
-    if(branchAccessType === BranchAccessType.SELECTED && !finalBranchId) {
-        throw new ApiError("Branch ID is required for SELECTED branch access type", 400);
-    }
-
-    if(branchAccessType === BranchAccessType.ALL && payload.branchId) {
-        throw new ApiError("ALL branch access user should not have branchId", 400);
-    }
-
-    if(finalBranchId){
-      const branch = await prisma.branch.findFirst({
-        where: {
-          id: finalBranchId,
-          isActive: true,
-        },
-        select: { id: true },
-      });
-
-      if (!branch) {
-        throw new ApiError("Invalid branch ID provided", 400);
-      }
+    if (branchAccessType === BranchAccessType.SELECTED) {
+      await assertAssignableBranches(actor, branchIds);
+    } else if (!isAllBranchAccess(actor)) {
+      throw new ApiError("You cannot give a user access to all branches", 403);
     }
 
     if (payload.phone !== undefined && !isValidTenDigitPhone(payload.phone)) {
@@ -187,37 +208,37 @@ export class UserService {
       }
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        name: payload.name,
-        phone: payload.phone,
-        email: payload.email ? payload.email.trim().toLowerCase() : undefined,
-        branchAccessType,
-        branchId:finalBranchId
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        branchId: true,
-        branchAccessType: true,
-        status: true,
-        isActive: true,
-        updatedAt: true,
-        branch: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            isActive: true,
-          },
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      await tx.userBranch.deleteMany({ where: { userId } });
+      return tx.user.update({
+        where: { id: userId },
+        data: {
+          name: payload.name,
+          phone: payload.phone,
+          email: payload.email ? payload.email.trim().toLowerCase() : undefined,
+          branchAccessType,
+          branchId: branchIds[0] || null,
+          assignedBranches: branchIds.length
+            ? { create: branchIds.map((branchId) => ({ branchId })) }
+            : undefined,
         },
-      },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          branchId: true,
+          branchAccessType: true,
+          status: true,
+          isActive: true,
+          updatedAt: true,
+          branch: { select: branchSelect },
+          assignedBranches: { select: { branch: { select: branchSelect } } },
+        },
+      });
     });
 
-    return updatedUser;
+    return mapAssigned(updatedUser);
   }
 
   static async resetPassword(
@@ -310,28 +331,30 @@ export class UserService {
 
           branch 
             ? {
-              branch: {
-                OR: [
-                  {
-                    name: {
-                      contains: branch,
-                      mode: "insensitive",
-                    }
-                  },
-                  {
-                    code: {
-                      contains: branch,
-                      mode: "insensitive",
-                    }
-                  },
-                  {
-                    gstin: {
-                      contains: branch,
-                      mode: "insensitive",
+              OR: [
+                {
+                  branch: {
+                    OR: [
+                      { name: { contains: branch, mode: "insensitive" } },
+                      { code: { contains: branch, mode: "insensitive" } },
+                      { gstin: { contains: branch, mode: "insensitive" } },
+                    ]
+                  }
+                },
+                {
+                  assignedBranches: {
+                    some: {
+                      branch: {
+                        OR: [
+                          { name: { contains: branch, mode: "insensitive" } },
+                          { code: { contains: branch, mode: "insensitive" } },
+                          { gstin: { contains: branch, mode: "insensitive" } },
+                        ]
+                      }
                     }
                   }
-                ]
-              }
+                }
+              ]
             }
           : {}
         ]
@@ -347,16 +370,8 @@ export class UserService {
         isActive: true,
         lastLoginAt: true,
         createdAt: true,
-        branch: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            gstin: true,
-            stateCode: true,
-            isActive: true,
-          }
-        },
+        branch: { select: branchSelect },
+        assignedBranches: { select: { branch: { select: branchSelect } } },
         userRoles: {
           select: {
             role: {
@@ -375,26 +390,31 @@ export class UserService {
       }
     });
 
-    return users.map((user: any) => ({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      branchId: user.branchId,
-      branchAccessType: user.branchAccessType,
-      status: user.status,
-      isActive: user.isActive,
-      lastLoginAt: user.lastLoginAt,
-      createdAt: user.createdAt,
-      branch: user.branch,
-      roles: user.userRoles
-        .filter((ur: any) => ur.role.isActive)
-        .map((ur: any) => ({
-          id: ur.role.id,
-          name: ur.role.name,
-          code: ur.role.code,
-        })),
-    }));
+    return users.map((user: any) => {
+      const mapped = mapAssigned(user);
+      return {
+        id: mapped.id,
+        name: mapped.name,
+        email: mapped.email,
+        phone: mapped.phone,
+        branchId: mapped.branchId,
+        branchIds: mapped.branchIds,
+        branches: mapped.branches,
+        branchAccessType: mapped.branchAccessType,
+        status: mapped.status,
+        isActive: mapped.isActive,
+        lastLoginAt: mapped.lastLoginAt,
+        createdAt: mapped.createdAt,
+        branch: mapped.branch,
+        roles: user.userRoles
+          .filter((ur: any) => ur.role.isActive)
+          .map((ur: any) => ({
+            id: ur.role.id,
+            name: ur.role.name,
+            code: ur.role.code,
+          })),
+      };
+    });
   }
 
   static async getUserById(_actor: any, userId: string) {
@@ -411,16 +431,8 @@ export class UserService {
         isActive: true,
         lastLoginAt: true,
         createdAt: true,
-        branch: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            gstin: true,
-            stateCode: true,
-            isActive: true,
-          },
-        },
+        branch: { select: branchSelect },
+        assignedBranches: { select: { branch: { select: branchSelect } } },
       },
     });
 
@@ -428,7 +440,7 @@ export class UserService {
       throw new ApiError("User not found", 404);
     }
 
-    return user;
+    return mapAssigned(user);
   }
 
   static async updateUserStatus(

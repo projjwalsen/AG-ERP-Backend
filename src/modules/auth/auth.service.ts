@@ -105,6 +105,20 @@ export class AuthService {
             isActive: true,
           },
         },
+        assignedBranches: {
+          select: {
+            branch: {
+              select: {
+                id: true,
+                name: true,
+                code: true,
+                gstin: true,
+                stateCode: true,
+                isActive: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -125,9 +139,13 @@ export class AuthService {
       throw new ApiError("User is inactive or suspended", 403);
     }
 
+    const branches = (user.assignedBranches || [])
+      .map((row) => row.branch)
+      .filter((branch) => branch?.isActive);
+    if (!branches.length && user.branch?.isActive) branches.push(user.branch);
     if (
       user.branchAccessType === BranchAccessType.SELECTED &&
-      (!user.branchId || !user.branch?.isActive)
+      !branches.length
     ) {
       throw new ApiError("Assigned branch is missing or inactive", 403);
     }
@@ -152,12 +170,14 @@ export class AuthService {
         phone: user.phone,
 
         branchId: user.branchId,
+        branchIds: branches.map((branch) => branch.id),
+        branches,
         branchAccessType: user.branchAccessType,
 
         status: user.status,
         isActive: user.isActive,
         lastLoginAt: user.lastLoginAt,
-        branch: user.branch,
+        branch: user.branch || branches[0] || null,
       },
     };
   }
@@ -194,6 +214,20 @@ export class AuthService {
             isActive: true,
           },
         },
+        assignedBranches: {
+          select: {
+            branch: {
+              select: {
+                id: true,
+                name: true,
+                code: true,
+                gstin: true,
+                stateCode: true,
+                isActive: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -205,8 +239,12 @@ export class AuthService {
       throw new ApiError("User is inactive or suspended", 403);
     }
 
+    const branches = (user.assignedBranches || [])
+      .map((row) => row.branch)
+      .filter((branch) => branch?.isActive);
     if (
       user.branchAccessType === BranchAccessType.SELECTED &&
+      !branches.length &&
       (!user.branchId || !user.branch?.isActive)
     ) {
       throw new ApiError("Assigned branch is missing or inactive", 403);
@@ -219,6 +257,8 @@ export class AuthService {
       phone: user.phone,
 
       branchId: user.branchId,
+      branchIds: branches.map((branch) => branch.id),
+      branches,
       branchAccessType: user.branchAccessType,
 
       status: user.status,
@@ -227,7 +267,7 @@ export class AuthService {
       lastLoginAt: user.lastLoginAt,
       createdAt: user.createdAt,
 
-      branch: user.branch,
+      branch: user.branch || branches[0] || null,
     };
   }
 }

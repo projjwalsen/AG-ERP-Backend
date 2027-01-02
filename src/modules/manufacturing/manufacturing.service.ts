@@ -10,6 +10,7 @@ import {
 } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess } from "../../core/branchAccess.util";
 import { assertPositiveDensity, getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
@@ -71,9 +72,7 @@ export class ManufacturingService {
     }
 
     private static branch(actor: any, branchId: string) {
-        if (actor.branchAccessType !== "ALL" && actor.branchId !== branchId) {
-            throw new ApiError("Forbidden: You do not have access to this branch", 403);
-        }
+        assertBranchAccess(actor, branchId, "Forbidden: You do not have access to this branch");
     }
 
     private static validateBlendInput(input: BlendInput) {

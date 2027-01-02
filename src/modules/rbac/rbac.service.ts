@@ -186,7 +186,7 @@ export class RBACService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        if(!payload.permissionIds || payload.permissionIds.length === 0) {
+        if(!Array.isArray(payload.permissionIds)) {
             throw new ApiError("Permission IDs are required", 400);
         }
 
@@ -394,16 +394,17 @@ export class RBACService {
 
     static async hasPermission(
         userId: string,
-        permissionKey: string
+        permissionKey: string | string[]
     ) {
         const permission = await prisma.userRole.findFirst({
             where: {
                 userId,
                 role: {
+                    isActive: true,
                     rolePermissions: {
                         some: {
                             permission: {
-                                key: permissionKey,
+                                key: { in: [permissionKey].flat() },
                                 isActive: true,
                             }
                         }

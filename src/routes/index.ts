@@ -28,8 +28,38 @@ import debitCreditNoteRoute from "../modules/debitCreditNote/debitCreditNote.rou
 import poRoute from "../modules/PurchOrder/po.routes";
 import soRoute from "../modules/SalesOrder/so.routes";
 import internalSyncRoute from "../modules/internalSync/internalSync.routes";
+import { guardBranchParams } from "../core/middleware/branchAccess";
 
 const router = Router();
+
+[
+    userRoute,
+    rbacRoute,
+    branchRoute,
+    agencyRoute,
+    productRoute,
+    inventoryRoute,
+    salesRoute,
+    purchaseRoute,
+    transactionRoute,
+    settingRoute,
+    productLedgerRoute,
+    financialLedgerRoute,
+    reportingRoute,
+    srv1TrialBalanceRoute,
+    srv1FinancialStatementsRoute,
+    srv1APARRoute,
+    srv1GSTR1Route,
+    dashboardRoute,
+    importRoute,
+    bankRoute,
+    journalRoute,
+    accessLogRoute,
+    manufacturingRoute,
+    debitCreditNoteRoute,
+    poRoute,
+    soRoute,
+].forEach(guardBranchParams);
 
 router.use("/auth", authRoute);
 router.use("/users", userRoute);

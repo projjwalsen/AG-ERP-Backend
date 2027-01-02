@@ -1,6 +1,6 @@
 import { Router } from "express";
 import * as SettingController from "./setting.controller";
-import { authMiddleware } from "../../core/middleware/auth";
+import { authMiddleware, checkPermission } from "../../core/middleware/auth";
 
 const router = Router();
 router.use(authMiddleware)
@@ -54,6 +54,7 @@ router.use(authMiddleware)
  */
 router.get(
     "/get-all",
+    checkPermission("SETTINGS:VIEW"),
     SettingController.getSettings
 );
 
@@ -113,6 +114,7 @@ router.get(
  */
 router.patch(
     "/update",
+    checkPermission("SETTINGS:WRITE"),
     SettingController.updateSettings
 );
 

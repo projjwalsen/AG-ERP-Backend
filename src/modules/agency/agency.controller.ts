@@ -46,6 +46,7 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
             search: req.query.search as string | undefined,
             type: req.query.type as any,
             branch: req.query.branch as string | undefined,
+            branchId: req.query.branchId as string | undefined,
             page,
             limit,
             export: isExport
@@ -57,8 +58,7 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                 agency => {
                     const branchRows = agency.branches.length > 0
                         ? agency.branches.map(
-                        branch => ({
-                            agencyName:
+                        branch => ({                            agencyName:
                                 agency.name,
 
                             type:
@@ -88,8 +88,13 @@ export const getAllAgencies = async (req: Request, res: Response, next: NextFunc
                             branchCode:
                                 branch.branch.code,
 
+                            // Opening balances live on the party ledgers.
                             openingBalance:
-                                Number(branch.openingBalance),
+                                Number(branch.openingBalance) ||
+                                agency.ledger
+                                    .filter(ledger => ledger.branchId === branch.branchId)
+                                    .reduce((sum, ledger) =>
+                                        sum + Number(ledger.openingDebit || 0) - Number(ledger.openingCredit || 0), 0),
 
                             isActive:
                                 agency.isActive,

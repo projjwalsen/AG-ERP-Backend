@@ -3,6 +3,13 @@ import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { assertPositiveDensity, convertKGToLTR } from "../../core/utils/density.utils";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
+import {
+    assignProductToBranches,
+    productBranchInclude,
+    readBranchIds,
+    replaceProductBranches,
+    requireActiveBranches,
+} from "../branch/master-branch";
 
 type CreateProductPayload = {
     name: string;
@@ -22,6 +29,9 @@ type CreateProductPayload = {
     openingStockKG?: number;
 
     sellPricePerUnit: number;
+    branchIds?: string[];
+    branches?: Array<string | { branchId: string }>;
+    branchId?: string;
 }
 
 type UpdateProductPayload = Partial<CreateProductPayload>;
@@ -109,6 +119,9 @@ export class ProductService {
             ? ProductUsage.WASTAGE
             : ProductUsage.NORMAL;
 
+        const branchIds = readBranchIds(payload);
+        await requireActiveBranches(prisma, branchIds);
+
         const product = await prisma.$transaction(async tx => {
             const product = await tx.product.create({
                 data: {
@@ -155,8 +168,32 @@ export class ProductService {
                 product.id,
                 tx
             );
+            await assignProductToBranches(tx, product.id, branchIds);
 
-            return product;
+            return tx.product.findUniqueOrThrow({
+                where: { id: product.id },
+                select: {
+                    id: true,
+                    name: true,
+                    category: true,
+                    productType: true,
+                    usageType: true,
+                    description: true,
+                    disclaimer: true,
+                    baseUnit: true,
+                    density: true,
+                    hsnNo: true,
+                    applicableGST: true,
+                    operationalUnit: true,
+                    minimumStockKG: true,
+                    openingStockKG: true,
+                    sellPricePerUnit: true,
+                    sellPriceLTR: true,
+                    isActive: true,
+                    createdAt: true,
+                    ...productBranchInclude,
+                },
+            });
         });
 
         return {
@@ -168,30 +205,12 @@ export class ProductService {
         }
     }
 
-    static async getAllProducts(
-        actor: any,
-        query?: {
-            search?: string;
-            productName?: string;
-            category?: string;
-            page?: number;
-            limit?: number;
-            export?: boolean;
-        }
-    ) {
-        if(!actor?.id){
-            throw new ApiError(
-                "Unauthorized",
-                401
-            )
-        }
-
+    /** Filters of the product list. The KPI cards use the same ones. */
+    static listWhere(query?: { search?: string; productName?: string; category?: string; branchId?: string }) {
         const search = query?.search?.trim();
         const productName = query?.productName?.trim();
         const category = query?.category?.trim();
-        const page     = query?.page  || 1;
-        const limit    = query?.limit || 10;
-        const skip     = (page - 1) * limit;
+        const branchId = query?.branchId?.trim();
 
         const where = {
             ...(category && {
@@ -204,8 +223,44 @@ export class ProductService {
                 OR: [
                     { name: { contains: search, mode: "insensitive" as const } },
                 ]
+            }),
+            ...(branchId && {
+                branches: {
+                    some: {
+                        branchId,
+                        isActive: true,
+                    }
+                }
             })
         };
+
+        return where;
+    }
+
+    static async getAllProducts(
+        actor: any,
+        query?: {
+            search?: string;
+            productName?: string;
+            category?: string;
+            page?: number;
+            limit?: number;
+            export?: boolean;
+            branchId?: string;
+        }
+    ) {
+        if(!actor?.id){
+            throw new ApiError(
+                "Unauthorized",
+                401
+            )
+        }
+
+        const page     = query?.page  || 1;
+        const limit    = query?.limit || 10;
+        const skip     = (page - 1) * limit;
+
+        const where = this.listWhere(query);
 
         const total = await prisma.product.count({
             where,
@@ -233,6 +288,7 @@ export class ProductService {
                     sellPricePerUnit: true,
                     isActive: true,
                     createdAt: true,
+                    ...productBranchInclude,
                     recipeOutputs: {
                         include: {
                             items: {
@@ -321,7 +377,8 @@ export class ProductService {
                 isActive: true,                
                 createdAt: true,
                 updatedAt: true,
-                recipeOutputs: true
+                recipeOutputs: true,
+                ...productBranchInclude,
             }
         });
 
@@ -406,6 +463,10 @@ export class ProductService {
         }
         assertApplicableGst(payload.applicableGST);
 
+        const branchIds = payload.branchIds || payload.branches || payload.branchId
+            ? readBranchIds(payload)
+            : null;
+
         const finalSellPrice =
             normalizedPrice ??
             Number(existingProduct.sellPricePerUnit);
@@ -432,6 +493,12 @@ export class ProductService {
                         finalDensity
                     ).toFixed(2)
                 );
+        }
+
+        if (branchIds) {
+            await prisma.$transaction(async (tx) => {
+                await replaceProductBranches(tx, productId, branchIds);
+            });
         }
 
         const updatedProduct = await prisma.product.update({
@@ -477,6 +544,7 @@ export class ProductService {
                 isActive: true,
                 createdAt: true,
                 updatedAt: true,
+                ...productBranchInclude,
             }
         });
 
@@ -551,7 +619,8 @@ export class ProductService {
     }
 
     static async getActiveProducts(
-        actor: any
+        actor: any,
+        query?: { branchId?: string }
     ) {
 
         if (!actor?.id) {
@@ -561,6 +630,7 @@ export class ProductService {
             );
         }
 
+        const branchId = query?.branchId?.trim();
 
         /*
          * ============================================================
@@ -572,8 +642,18 @@ export class ProductService {
             await prisma.product.findMany({
 
                 where: {
-                    isActive: true
+                    isActive: true,
+                    ...(branchId && {
+                        branches: {
+                            some: {
+                                branchId,
+                                isActive: true,
+                            }
+                        }
+                    })
                 },
+
+                include: productBranchInclude,
 
                 orderBy: {
                     name: "asc"

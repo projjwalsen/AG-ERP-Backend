@@ -1,5 +1,6 @@
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertBranchAccess } from "../../core/branchAccess.util";
 
 type CreateBankAccountPayload = {
     branchId: string;
@@ -203,15 +204,7 @@ export class BankService {
             );
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            bankAccount.branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "Forbidden",
-                403
-            );
-        }
+        assertBranchAccess(actor, bankAccount.branchId, "Forbidden");
 
         return bankAccount;
     }
@@ -239,15 +232,7 @@ export class BankService {
             );
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            bankAccount.branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "Forbidden",
-                403
-            );
-        }
+        assertBranchAccess(actor, bankAccount.branchId, "Forbidden");
 
         if (
             payload.branchId &&
@@ -359,15 +344,7 @@ export class BankService {
             );
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            bankAccount.branchId !== actor.branchId
-        ) {
-            throw new ApiError(
-                "Forbidden",
-                403
-            );
-        }
+        assertBranchAccess(actor, bankAccount.branchId, "Forbidden");
 
         return prisma.bankAccount.update({
             where: {
@@ -391,15 +368,7 @@ export class BankService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        if (
-            actor.branchAccessType !== "ALL" &&
-            actor.branchId !== branchId
-        ) {
-            throw new ApiError(
-                "Forbidden",
-                403
-            );
-        }
+        assertBranchAccess(actor, branchId, "Forbidden");
 
         const branch =
             await prisma.branch.findUnique({

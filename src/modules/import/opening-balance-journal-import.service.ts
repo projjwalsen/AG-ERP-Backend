@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import ExcelJS from "exceljs";
+import { assignImportedAgency } from "../branch/master-branch";
 import {
     EntryType,
     AgencyType,
@@ -13,6 +14,7 @@ import {
 import { Express } from "express";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { createSimpleImportErrorReport } from "./multer.import";
 
@@ -309,14 +311,9 @@ export class OpeningBalanceJournalImportService {
         onProgress?: (summary: ImportSummary) => void
     ) {
         if (!actor?.id) throw new ApiError("Unauthorized", 401);
-        const branchId = actor.branchAccessType === "ALL"
-            ? requestedBranchId
-            : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
         if (!branchId) {
             throw new ApiError("Select a branch before importing opening balances", 400);
-        }
-        if (requestedBranchId && actor.branchAccessType !== "ALL" && requestedBranchId !== actor.branchId) {
-            throw new ApiError("You do not have access to this branch", 403);
         }
         const branch = await prisma.branch.findUnique({ where: { id: branchId } });
         if (!branch || !branch.isActive) throw new ApiError("Branch not found or inactive", 404);
@@ -626,11 +623,7 @@ export class OpeningBalanceJournalImportService {
                                 }
                             });
                         } else {
-                            await tx.agencyBranch.upsert({
-                                where: { agencyId_branchId: { agencyId: agency.id, branchId } },
-                                update: { isActive: true },
-                                create: { agencyId: agency.id, branchId }
-                            });
+                            await assignImportedAgency(tx, agency, branchId);
                         }
                         const agencyLedger = agencyType === AgencyType.CLIENT
                             ? await LedgerService.getOrCreateCustomerLedger(tx, branchId, agency.id)

@@ -1,7 +1,7 @@
 import { Prisma, ProductUnit } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
-import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { branchIdFilter, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { getAvailableQuantityForUnit, getStockQuantities } from "../../core/utils/density.utils";
 
 type InventoryTxCache = {
@@ -683,10 +683,10 @@ export class InventoryService {
         const page = query?.page || 1;
         const limit = query?.limit || 20;
         const skip = (page - 1) * limit;
-        const branchId = resolveBranchFilter(actor, query?.branchId);
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const where = {
-            ...(branchId ? { branchId } : {}),
+            ...branchIdFilter(actor, branchId),
             ...(
                 query?.productId && { productId: query.productId }
             ),
@@ -772,8 +772,8 @@ export class InventoryService {
         query?: {
             page?: number;
             limit?: number;
-            productId?: string;
             branchId?: string;
+            productId?: string;
             search?: string;
             export?: boolean;
         } 
@@ -785,12 +785,16 @@ export class InventoryService {
         const page = query?.page || 1;
         const limit = query?.limit || 20;
         const skip = (page - 1) * limit;
-        const branchId = resolveBranchFilter(actor, query?.branchId);
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
         const search = query?.search?.trim();
 
         const productWhere: any = {
             ...(query?.productId && {
                 id: query.productId
+            }),
+
+            ...(query?.branchId && {
+                branches: { some: { branchId: query.branchId, isActive: true } }
             }),
 
             ...(search && {
@@ -835,7 +839,7 @@ export class InventoryService {
                 ...(query?.productId ? { id: query.productId } : {}),
                 ...(search ? { name: { contains: search, mode: "insensitive" } } : {})
             },
-            ...(branchId ? { branchId } : {})
+            ...branchIdFilter(actor, branchId)
         };
         const activeInStockBatches = await prisma.inventoryBatch.findMany({
             where: inStockBatchWhere,
@@ -854,7 +858,7 @@ export class InventoryService {
                     await prisma.inventory.findMany({
                         where: {
                             productId: product.id,
-                            ...(branchId ? { branchId } : {})
+                            ...(query?.branchId && { branchId: query.branchId })
                         }
                     });
 

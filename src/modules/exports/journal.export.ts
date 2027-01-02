@@ -14,6 +14,8 @@ export const journalExportColumns: ExportColumn<any>[] = [
     { header: "CGST", value: (row) => money(row.cgstAmount), width: 12, numFmt: MONEY_FMT },
     { header: "SGST", value: (row) => money(row.sgstAmount), width: 12, numFmt: MONEY_FMT },
     { header: "IGST", value: (row) => money(row.igstAmount), width: 12, numFmt: MONEY_FMT },
+    { header: "Reverse Charge", value: (row) => (row.rcmAccount ? "Auto RCM entry" : row.isRcm ? "Yes" : "No"), width: 16 },
+    { header: "Reference Invoice", value: (row) => row.referenceSale?.invoiceNo || row.referencePurchase?.invoiceNo || "-", width: 22 },
     { header: "Payment Mode", value: (row) => row.paymentMode || "-", width: 14 },
     { header: "Payment Through", value: (row) => row.paymentThrough || "-", width: 16 },
     { header: "Status", key: "status", width: 14 },

@@ -1,3 +1,4 @@
+import { restrictedBranchIds } from "../../core/branchScope";
 export type JournalGroupTypeValue = "ASSET" | "LIABILITY" | "EXPENSES" | "INCOME";
 
 export interface CreateJournalHeadDto {
@@ -60,6 +61,7 @@ import {
     LedgerType,
     PaymentMode,
     PaymentType,
+    Prisma,
     VoucherType
 } from "@prisma/client";
 
@@ -144,12 +146,24 @@ export interface CreateJournalDto {
 
     igstAmount?: number;
 
+    gstPercent?: number | null;
+
+    /** Reverse charge: the GST goes to the RCM ledgers, not to the party. */
+    isRcm?: boolean | string;
+
+    /** Invoice this journal is raised for. At most one of the two. */
+    referenceSaleId?: string | null;
+    referencePurchaseId?: string | null;
+
     importKey?: string;
     categoryPath?: string;
 
     paymentMode: PaymentMode;
 
     paymentThrough?: PaymentType;
+
+    /** Bank or cash account from listPaymentAccounts. Needs paymentThrough. */
+    paymentAccountId?: string | null;
 
     remarks?: string;
 
@@ -191,9 +205,19 @@ export interface UpdateJournalDto {
 
     igstAmount?: number | null;
 
+    gstPercent?: number | null;
+
+    isRcm?: boolean | string;
+
+    referenceSaleId?: string | null;
+    referencePurchaseId?: string | null;
+
     paymentMode?: PaymentMode;
 
     paymentThrough?: PaymentType;
+
+    /** Bank or cash account from listPaymentAccounts. Needs paymentThrough. */
+    paymentAccountId?: string | null;
 
     remarks?: string;
 
@@ -212,8 +236,10 @@ export interface UpdateJournalDto {
 
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { resolveBranchFilter } from "../../core/utils/branch-filter";
 import { LedgerService } from "../accounting/ledger/ledger.service";
+import { branchIdFilter, resolveRequestedBranchId } from "../../core/branchAccess.util";
+import { RcmService, readFlag } from "../rcm/rcm.service";
+import { listPaymentAccounts, resolvePaymentLedgerId } from "./payment-accounts";
 
 const taxHeadNameMatches = (name: string, kind: "TDS" | "TCS") => {
     const normalized = String(name || "").toUpperCase();
@@ -723,7 +749,12 @@ export class JournalService {
 
                 include: {
 
-                    ledger: true,
+                    // Heads are shared, so a single-branch user must not see the ledger totals.
+                    ledger: {
+                        omit: restrictedBranchIds().length
+                            ? { currentBalance: true, openingBalance: true, openingDebit: true, openingCredit: true }
+                            : {}
+                    },
                     parent: true,
                     children: true
 
@@ -1072,6 +1103,7 @@ export class JournalService {
             referenceLabel: string;
             paymentMode?: PaymentMode;
             paymentThrough?: PaymentType;
+            paymentAccountId?: string | null;
             journalDate?: Date;
         }
     ) {
@@ -1103,6 +1135,7 @@ export class JournalService {
             amount: params.amount,
             paymentMode: params.paymentMode ?? PaymentMode.OFFLINE,
             paymentThrough: params.paymentThrough ?? PaymentType.CASH,
+            paymentAccountId: params.paymentAccountId,
             direction:
                 params.kind === "TDS"
                     ? JournalDirection.OUTWARD
@@ -1123,6 +1156,119 @@ export class JournalService {
         });
         if (!category) throw new ApiError("Journal category not found.", 404);
         return category;
+    }
+
+    private static gstTotal(journal: { cgstAmount?: unknown; sgstAmount?: unknown; igstAmount?: unknown }) {
+        return Math.round(
+            (Number(journal.cgstAmount || 0) + Number(journal.sgstAmount || 0) + Number(journal.igstAmount || 0)) * 100
+        ) / 100;
+    }
+
+    /** Checks the GST fields and the reference invoice of a journal before it is saved. */
+    private static async checkGstAndReference(journal: {
+        branchId: string;
+        cgstAmount?: unknown;
+        sgstAmount?: unknown;
+        igstAmount?: unknown;
+        isRcm: boolean;
+        referenceSaleId?: string | null;
+        referencePurchaseId?: string | null;
+    }) {
+        const amounts = [journal.cgstAmount, journal.sgstAmount, journal.igstAmount].map((value) => Number(value || 0));
+        if (amounts.some((value) => !Number.isFinite(value) || value < 0)) {
+            throw new ApiError("GST amount cannot be negative.", 400);
+        }
+        if (amounts[2] > 0 && (amounts[0] > 0 || amounts[1] > 0)) {
+            throw new ApiError("Use either CGST and SGST, or IGST.", 400);
+        }
+
+        if (journal.isRcm) {
+            if (this.gstTotal(journal) <= 0) {
+                throw new ApiError("Enter the GST before marking the journal as reverse charge.", 400);
+            }
+            await RcmService.assertAccountsExist(prisma);
+        }
+
+        if (journal.referenceSaleId && journal.referencePurchaseId) {
+            throw new ApiError("Select only one reference invoice.", 400);
+        }
+        if (journal.referenceSaleId || journal.referencePurchaseId) {
+            const invoice = journal.referenceSaleId
+                ? await prisma.sale.findUnique({
+                    where: { id: journal.referenceSaleId },
+                    select: { branchId: true, status: true }
+                })
+                : await prisma.purchase.findUnique({
+                    where: { id: journal.referencePurchaseId! },
+                    select: { branchId: true, status: true }
+                });
+            if (!invoice) throw new ApiError("Reference invoice not found.", 404);
+            if (invoice.status === "REJECTED") {
+                throw new ApiError("A rejected invoice cannot be used as a reference.", 400);
+            }
+            if (invoice.branchId !== journal.branchId) {
+                throw new ApiError("The reference invoice belongs to another branch.", 400);
+            }
+        }
+    }
+
+    /** Bank and cash accounts of a branch for the payment account field. */
+    static async listPaymentAccounts(actor: any, requestedBranchId?: string) {
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
+        if (!branchId) throw new ApiError("Branch is required.", 400);
+        return (await listPaymentAccounts(branchId)).map(({ ledgerIds: _ids, ...account }) => account);
+    }
+
+    /** Sale and purchase invoices for the reference field, newest first. */
+    static async listReferenceInvoices(
+        actor: any,
+        query: { branchId?: string; search?: string }
+    ) {
+        const branchId = resolveRequestedBranchId(actor, query.branchId);
+        const search = query.search?.trim();
+        const take = 50;
+        const where = {
+            status: { not: "REJECTED" as const },
+            ...(branchId && { branchId }),
+            ...(search && {
+                OR: [
+                    { invoiceNo: { contains: search, mode: "insensitive" as const } },
+                    { agency: { name: { contains: search, mode: "insensitive" as const } } }
+                ]
+            })
+        };
+        const select = {
+            id: true,
+            invoiceNo: true,
+            invoiceDate: true,
+            branchId: true,
+            branch: { select: { gstin: true, stateCode: true } },
+            agency: { select: { name: true, stateCode: true } }
+        };
+
+        const [sales, purchases] = await Promise.all([
+            prisma.sale.findMany({ where, select, orderBy: { invoiceDate: "desc" }, take }),
+            prisma.purchase.findMany({
+                where, select, orderBy: { invoiceDate: { sort: "desc", nulls: "last" } }, take
+            })
+        ]);
+
+        return [
+            ...sales.map((row) => ({ ...row, type: "SALE" as const })),
+            ...purchases.map((row) => ({ ...row, type: "PURCHASE" as const }))
+        ]
+            .sort((a, b) => Number(b.invoiceDate || 0) - Number(a.invoiceDate || 0))
+            .map(({ branch, agency, ...row }) => {
+                // Same rule as the invoices: the GSTIN decides the branch state.
+                const gstinState = branch.gstin?.trim().slice(0, 2);
+                const branchState = gstinState && /^\d{2}$/.test(gstinState) ? gstinState : branch.stateCode?.trim();
+                const agencyState = agency.stateCode?.trim();
+                return {
+                    ...row,
+                    agencyName: agency.name,
+                    isSameState: Boolean(branchState && agencyState && branchState === agencyState)
+                };
+            });
     }
 
     static async createJournal(
@@ -1248,6 +1394,14 @@ export class JournalService {
             throw new ApiError("Select a TCS ledger when TCS is applicable.", 400);
         }
 
+        const isRcm = readFlag(dto.isRcm);
+        await this.checkGstAndReference({ ...dto, isRcm });
+        const paymentLedgerId = dto.paymentAccountId
+            ? await resolvePaymentLedgerId(
+                dto.branchId, dto.paymentThrough, dto.paymentAccountId, journalHead.ledgerId
+            )
+            : null;
+
         const journal = await prisma.journal.create({
 
             data: {
@@ -1273,6 +1427,8 @@ export class JournalService {
                 paymentThrough:
                     dto.paymentThrough,
 
+                paymentLedgerId,
+
                 importKey:
                     dto.importKey ?? null,
 
@@ -1292,6 +1448,17 @@ export class JournalService {
 
                 igstAmount:
                     dto.igstAmount ?? null,
+
+                gstPercent:
+                    dto.gstPercent ?? null,
+
+                isRcm,
+
+                referenceSaleId:
+                    dto.referenceSaleId || null,
+
+                referencePurchaseId:
+                    dto.referencePurchaseId || null,
 
                 isTdsApplicable,
                 tdsPercent: isTdsApplicable ? (dto.tdsPercent ?? null) : null,
@@ -1354,6 +1521,7 @@ export class JournalService {
                     referenceLabel,
                     paymentMode: dto.paymentMode,
                     paymentThrough: dto.paymentThrough,
+                    paymentAccountId: paymentLedgerId,
                     journalDate: dto.journalDate
                 });
             }
@@ -1368,9 +1536,14 @@ export class JournalService {
                     referenceLabel,
                     paymentMode: dto.paymentMode,
                     paymentThrough: dto.paymentThrough,
+                    paymentAccountId: paymentLedgerId,
                     journalDate: dto.journalDate
                 });
             }
+        }
+
+        if (isRcm) {
+            await RcmService.sync(prisma, { type: "JOURNAL", id: journal.id }, actor.id);
         }
 
         return journal;
@@ -1428,6 +1601,8 @@ export class JournalService {
             );
 
         }
+
+        this.assertNotAutomatic(journal);
 
         if (
             dto.branchId
@@ -1548,7 +1723,38 @@ export class JournalService {
         const isTdsApplicable = parseOptionalBoolean(dto.isTdsApplicable);
         const isTcsApplicable = parseOptionalBoolean(dto.isTcsApplicable);
 
-        return prisma.journal.update({
+        const isRcm = dto.isRcm === undefined ? journal.isRcm : readFlag(dto.isRcm);
+        const referenceSaleId = dto.referenceSaleId === undefined
+            ? journal.referenceSaleId
+            : dto.referenceSaleId || null;
+        const referencePurchaseId = dto.referencePurchaseId === undefined
+            ? journal.referencePurchaseId
+            : dto.referencePurchaseId || null;
+        await this.checkGstAndReference({
+            branchId: dto.branchId ?? journal.branchId,
+            cgstAmount: dto.cgstAmount === undefined ? journal.cgstAmount : dto.cgstAmount,
+            sgstAmount: dto.sgstAmount === undefined ? journal.sgstAmount : dto.sgstAmount,
+            igstAmount: dto.igstAmount === undefined ? journal.igstAmount : dto.igstAmount,
+            isRcm,
+            referenceSaleId,
+            referencePurchaseId
+        });
+
+        // Moving to another branch or from cash to bank needs another account.
+        const branchId = dto.branchId ?? journal.branchId;
+        const paymentThrough = dto.paymentThrough ?? journal.paymentThrough;
+        const accountStillFits =
+            branchId === journal.branchId &&
+            (paymentThrough === PaymentType.CASH) === (journal.paymentThrough === PaymentType.CASH);
+        const paymentLedgerId = dto.paymentAccountId
+            ? await resolvePaymentLedgerId(
+                branchId, paymentThrough, dto.paymentAccountId, journalHead.ledgerId
+            )
+            : dto.paymentAccountId === undefined && accountStillFits
+                ? journal.paymentLedgerId
+                : null;
+
+        const updated = await prisma.journal.update({
 
             where: {
 
@@ -1576,6 +1782,8 @@ export class JournalService {
                 paymentThrough:
                     dto.paymentThrough,
 
+                paymentLedgerId,
+
                 amount:
                     dto.amount,
 
@@ -1589,6 +1797,15 @@ export class JournalService {
 
                 igstAmount:
                     dto.igstAmount,
+
+                gstPercent:
+                    dto.gstPercent,
+
+                isRcm,
+
+                referenceSaleId,
+
+                referencePurchaseId,
 
                 ...(isTdsApplicable !== undefined
                     ? {
@@ -1635,17 +1852,41 @@ export class JournalService {
 
         });
 
+        await RcmService.sync(prisma, { type: "JOURNAL", id }, actor.id);
+
+        return updated;
+
+    }
+
+    /** Automatic reverse-charge entries follow the document they were created for. */
+    private static assertNotAutomatic(journal: { rcmAccount: string | null; rcmSourceJournalId: string | null }) {
+        if (!journal.rcmAccount) return;
+        const source = journal.rcmSourceJournalId ? "journal" : "invoice";
+        throw new ApiError(
+            `This is an automatic RCM entry. It is approved, rejected and changed together with its ${source}.`,
+            400
+        );
     }
 
     static async deleteJournal(journalId: string) {
         return prisma.$transaction(async (tx) => {
             const journal = await tx.journal.findUnique({
                 where: { id: journalId },
-                select: { id: true, voucherId: true }
+                select: {
+                    id: true,
+                    voucherId: true,
+                    rcmAccount: true,
+                    rcmSourceJournalId: true,
+                    rcmEntries: { where: { status: "APPROVED" }, select: { id: true }, take: 1 }
+                }
             });
 
             if (!journal) {
                 throw new ApiError("Journal not found.", 404);
+            }
+            this.assertNotAutomatic(journal);
+            if (journal.rcmEntries.length) {
+                throw new ApiError("This journal has posted RCM entries and cannot be deleted.", 400);
             }
 
             await tx.journal.delete({ where: { id: journalId } });
@@ -1699,6 +1940,18 @@ export class JournalService {
                     agency: true,
 
                     category: true,
+
+                    referenceSale: {
+                        select: { id: true, invoiceNo: true }
+                    },
+
+                    referencePurchase: {
+                        select: { id: true, invoiceNo: true }
+                    },
+
+                    paymentLedger: {
+                        select: { id: true, name: true }
+                    },
 
                     journalHead: {
                         include: {
@@ -1768,7 +2021,7 @@ export class JournalService {
             page = 1,
             limit = 20,
             search,
-            branchId: requestedBranchId,
+            branchId,
             status,
             journalHeadId,
             agencyId,
@@ -1778,12 +2031,10 @@ export class JournalService {
             export: isExport
         } = params;
 
-        const branchId = resolveBranchFilter(actor, requestedBranchId);
+        if (!actor?.id) throw new ApiError("Unauthorized", 401);
 
         const where: any = {
-            ...(branchId && {
-                branchId
-            }),
+            ...branchIdFilter(actor, branchId),
 
             ...(status && {
                 status
@@ -1840,6 +2091,18 @@ export class JournalService {
                             remarks: {
                                 contains: search,
                                 mode: "insensitive"
+                            }
+                        },
+
+                        {
+                            referenceSale: {
+                                is: { invoiceNo: { contains: search, mode: "insensitive" } }
+                            }
+                        },
+
+                        {
+                            referencePurchase: {
+                                is: { invoiceNo: { contains: search, mode: "insensitive" } }
                             }
                         },
 
@@ -1910,6 +2173,10 @@ export class JournalService {
                         cgstAmount: true,
                         sgstAmount: true,
                         igstAmount: true,
+                        isRcm: true,
+                        rcmAccount: true,
+                        referenceSale: { select: { invoiceNo: true } },
+                        referencePurchase: { select: { invoiceNo: true } },
                         paymentMode: true,
                         paymentThrough: true,
                         remarks: true,
@@ -1946,6 +2213,15 @@ export class JournalService {
                             select: { id: true, name: true }
                         },
                         tcsCategory: {
+                            select: { id: true, name: true }
+                        },
+                        referenceSale: {
+                            select: { id: true, invoiceNo: true }
+                        },
+                        referencePurchase: {
+                            select: { id: true, invoiceNo: true }
+                        },
+                        paymentLedger: {
                             select: { id: true, name: true }
                         },
                         journalHead: {
@@ -2102,12 +2378,17 @@ export class JournalService {
 
             }
 
+            this.assertNotAutomatic(journal);
+
             /**
              * Resolve Payment Ledger
              */
 
+            const chosenLedger = journal.paymentLedgerId
+                ? await tx.ledger.findUnique({ where: { id: journal.paymentLedgerId } })
+                : null;
             const paymentLedger =
-                await this.getPaymentLedger(
+                chosenLedger ?? await this.getPaymentLedger(
 
                     tx,
 
@@ -2157,6 +2438,12 @@ export class JournalService {
                     ? JournalDirection.INWARD
                     : JournalDirection.OUTWARD);
 
+            const amount = Number(journal.amount);
+            const gstEntries = await this.gstEntries(tx, journal, journalDirection);
+            // What is paid or received: the amount plus its GST. Under reverse
+            // charge, and for a journal without GST, it is only the amount.
+            const paidAmount = gstEntries.reduce((sum, entry) => sum + entry.amount, amount);
+
             const voucher =
                 await LedgerService.createVoucher(
                     {
@@ -2198,12 +2485,11 @@ export class JournalService {
                                         entryType:
                                             EntryType.DEBIT,
 
-                                        amount:
-                                            Number(
-                                                journal.amount
-                                            )
+                                        amount
 
                                     },
+
+                                    ...gstEntries,
 
                                     {
 
@@ -2214,9 +2500,7 @@ export class JournalService {
                                             EntryType.CREDIT,
 
                                         amount:
-                                            Number(
-                                                journal.amount
-                                            )
+                                            paidAmount
 
                                     }
 
@@ -2235,9 +2519,7 @@ export class JournalService {
                                             EntryType.DEBIT,
 
                                         amount:
-                                            Number(
-                                                journal.amount
-                                            )
+                                            paidAmount
 
                                     },
 
@@ -2249,18 +2531,21 @@ export class JournalService {
                                         entryType:
                                             EntryType.CREDIT,
 
-                                        amount:
-                                            Number(
-                                                journal.amount
-                                            )
+                                        amount
 
-                                    }
+                                    },
+
+                                    ...gstEntries
 
                                 ]
 
                     },
                     tx
                 );
+
+            if (journal.isRcm) {
+                await RcmService.approve(tx, { type: "JOURNAL", id: journal.id }, actor.id);
+            }
 
             /**
              * Approve Journal
@@ -2354,6 +2639,45 @@ export class JournalService {
 
     }
 
+    /**
+     * GST lines of a journal, the same as on an invoice: input GST when money goes
+     * out, output GST when it comes in. Imported journals already have their GST in
+     * vouchers of their own, and reverse-charge GST is posted by RcmService.
+     */
+    private static async gstEntries(
+        tx: Prisma.TransactionClient,
+        journal: {
+            branchId: string;
+            isRcm: boolean;
+            importKey: string | null;
+            cgstAmount: unknown;
+            sgstAmount: unknown;
+            igstAmount: unknown;
+        },
+        direction: JournalDirection
+    ) {
+        if (journal.isRcm || journal.importKey) return [];
+
+        const entries: { ledgerId: string; entryType: EntryType; amount: number }[] = [];
+        for (const [taxKind, value] of [
+            ["CGST", journal.cgstAmount],
+            ["SGST", journal.sgstAmount],
+            ["IGST", journal.igstAmount]
+        ] as const) {
+            const amount = Number(value || 0);
+            if (amount <= 0) continue;
+            const ledger = direction === JournalDirection.OUTWARD
+                ? await LedgerService.getInputGstLedger(tx, journal.branchId, taxKind)
+                : await LedgerService.getOutputGstLedger(tx, journal.branchId, taxKind);
+            entries.push({
+                ledgerId: ledger.id,
+                entryType: direction === JournalDirection.OUTWARD ? EntryType.DEBIT : EntryType.CREDIT,
+                amount
+            });
+        }
+        return entries;
+    }
+
     static async rejectJournal(
         actor: any,
         journalId: string,
@@ -2402,6 +2726,9 @@ export class JournalService {
             );
 
         }
+
+        this.assertNotAutomatic(journal);
+        await RcmService.reject(prisma, { type: "JOURNAL", id: journalId }, actor.id);
 
         return prisma.journal.update({
 

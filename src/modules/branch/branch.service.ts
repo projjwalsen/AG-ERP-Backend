@@ -1,6 +1,6 @@
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { actorBranchWhere } from "../../core/branchAccess.util";
 import { getGSTStateCode, isValidIndianPincode, isValidTenDigitPhone } from "../../core/utils/loc.utils";
 import { normalizeCode } from "../rbac/rbac.service";
 
@@ -191,16 +191,13 @@ export class BranchService {
             throw new ApiError("Unauthorized", 401);
         }
 
-        const branchId = resolveBranchFilter(actor);
         return prisma.branch.findMany({
             where: {
                 isActive: true,
                 /** If actor have branchId === null then its OWNER or Super Acceess
-                 *  so If branchAccessType is ALL then also return all branches, otherwise return only assigned branch
+                 *  so If branchAccessType is ALL then also return all branches, otherwise return only assigned branches
                  */
-                ...(branchId
-                    ? { id: branchId }
-                    : {}),
+                ...actorBranchWhere(actor),
             },
             select: {
                 id: true,

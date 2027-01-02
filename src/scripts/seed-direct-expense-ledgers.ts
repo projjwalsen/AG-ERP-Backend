@@ -2,6 +2,7 @@ import { ProductType, ProductUnit, ProductUsage } from "@prisma/client";
 import { prisma } from "../config/db";
 import { JournalService } from "../modules/journal/journal.service";
 import { ProductService } from "../modules/product_master/product.service";
+import { resolveAssignmentBranchIds } from "../modules/branch/master-branch";
 
 async function main() {
     const actor = await prisma.user.findFirst({
@@ -31,7 +32,8 @@ async function main() {
             usageType: ProductUsage.WASTAGE,
             baseUnit: ProductUnit.KG,
             operationalUnit: ProductUnit.KG,
-            sellPricePerUnit: 0
+            sellPricePerUnit: 0,
+            branchIds: await resolveAssignmentBranchIds(prisma, actor.branchId)
         });
         console.log(`Product: ${product.name} ${product.usageType}`);
     }

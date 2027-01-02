@@ -1,10 +1,19 @@
 import { Router } from "express";
 import * as productController from "./product.controller";
-import { authMiddleware, checkPermission } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("PRODUCT:VIEW"),
+    ListKpis.productKpis
+);
 
 /**
  * @openapi
@@ -141,7 +150,7 @@ router.post(
 
 router.get(
     "/all-list",
-    checkPermission("PRODUCT:VIEW"),
+    checkModuleAccess(...LOOKUP_MODULES.products),
     productController.getAllProducts
 )
 
@@ -162,7 +171,7 @@ router.get(
 
 router.get(
     "/active-list",
-    checkPermission("PRODUCT:VIEW"),
+    checkModuleAccess(...LOOKUP_MODULES.products),
     productController.getActiveProducts
 )
 

@@ -251,7 +251,8 @@ async function main() {
             density: 0.85,
             applicableGST: 18,
             hsnNo: "271019",
-            sellPricePerUnit: 100
+            sellPricePerUnit: 100,
+            branchIds: [branch.id]
         });
     };
 

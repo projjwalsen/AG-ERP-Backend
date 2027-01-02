@@ -2,6 +2,7 @@ import * as XLSX from "xlsx";
 import { EntryType, LedgerType, VoucherType } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 
 type AgencyLedgerRow = {
@@ -163,12 +164,9 @@ export class AgencyLedgerReconciliationService {
         const requestedAgency = normalizeAgencyName(agencyName);
         if (!requestedAgency) throw new ApiError("agencyName is required", 400);
 
-        const branchId = actor.branchAccessType === "ALL" ? requestedBranchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
         if (!branchId && actor.branchAccessType !== "ALL") {
             throw new ApiError("A branch is required to reconcile agency vouchers", 400);
-        }
-        if (requestedBranchId && actor.branchAccessType !== "ALL" && requestedBranchId !== actor.branchId) {
-            throw new ApiError("You do not have access to this branch", 403);
         }
 
         const rows = parseAgencyLedgerWorkbook(buffer, agencyName);
@@ -412,12 +410,9 @@ export class AgencyLedgerReconciliationService {
         const requestedAgency = normalizeAgencyName(agencyName);
         if (!requestedAgency) throw new ApiError("agencyName is required", 400);
 
-        const branchId = actor.branchAccessType === "ALL" ? requestedBranchId : actor.branchId;
+        const branchId = resolveRequestedBranchId(actor, requestedBranchId);
         if (!branchId && actor.branchAccessType !== "ALL") {
             throw new ApiError("A branch is required to check agency vouchers", 400);
-        }
-        if (requestedBranchId && actor.branchAccessType !== "ALL" && requestedBranchId !== actor.branchId) {
-            throw new ApiError("You do not have access to this branch", 403);
         }
 
         const rows = parseAgencyLedgerWorkbook(buffer, agencyName);

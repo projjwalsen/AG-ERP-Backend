@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as JournalController from "./journal.controller";
-import { authMiddleware, checkPermission } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 import { auditLog } from "../accessLog";
 
 const router = Router();
@@ -37,7 +38,7 @@ router.use(authMiddleware);
  *       201:
  *         description: Journal category created successfully
  */
-router.post("/category/create", checkPermission("JOURNAL:WRITE"), JournalController.createJournalCategory);
+router.post("/category/create", checkPermission("LEDGER_CREATION:WRITE"), JournalController.createJournalCategory);
 
 /**
  * @openapi
@@ -73,7 +74,7 @@ router.post("/category/create", checkPermission("JOURNAL:WRITE"), JournalControl
  *       200:
  *         description: Journal category updated successfully
  */
-router.put("/category/:categoryId", checkPermission("JOURNAL:WRITE"), JournalController.updateJournalCategory);
+router.put("/category/:categoryId", checkPermission("LEDGER_CREATION:WRITE"), JournalController.updateJournalCategory);
 
 /**
  * @openapi
@@ -101,10 +102,10 @@ router.put("/category/:categoryId", checkPermission("JOURNAL:WRITE"), JournalCon
  *       200:
  *         description: Journal categories retrieved successfully
  */
-router.get("/categories", checkPermission("JOURNAL:VIEW"), JournalController.listJournalCategories);
-router.get("/tax-categories", checkPermission("JOURNAL:VIEW"), JournalController.listTaxCategories);
-router.get("/expense-categories", checkPermission("JOURNAL:VIEW"), JournalController.listDirectExpenseCategories);
-router.post("/expense-ledgers", checkPermission("JOURNAL:WRITE"), JournalController.createDirectExpenseLedger);
+router.get("/categories", checkModuleAccess(...LOOKUP_MODULES.ledgerAccounts), JournalController.listJournalCategories);
+router.get("/tax-categories", checkModuleAccess(...LOOKUP_MODULES.taxLedgers), JournalController.listTaxCategories);
+router.get("/expense-categories", checkModuleAccess(...LOOKUP_MODULES.expenseLedgers), JournalController.listDirectExpenseCategories);
+router.post("/expense-ledgers", checkPermission("LEDGER_CREATION:WRITE", "BLENDING:APPROVE", "DISTILLATION:APPROVE"), JournalController.createDirectExpenseLedger);
 
 /**
  * @openapi
@@ -124,7 +125,7 @@ router.post("/expense-ledgers", checkPermission("JOURNAL:WRITE"), JournalControl
  *       200:
  *         description: Journal category retrieved successfully
  */
-router.get("/category/:categoryId", checkPermission("JOURNAL:VIEW"), JournalController.getJournalCategoryById);
+router.get("/category/:categoryId", checkModuleAccess(...LOOKUP_MODULES.ledgerAccounts), JournalController.getJournalCategoryById);
 
 /**
  * @openapi
@@ -158,7 +159,7 @@ router.get("/category/:categoryId", checkPermission("JOURNAL:VIEW"), JournalCont
  *       201:
  *         description: Journal Head created successfully
  */
-router.post("/head/create", checkPermission("JOURNAL:WRITE"), JournalController.createJournalHead);
+router.post("/head/create", checkPermission("ACCOUNT_GROUP:WRITE"), JournalController.createJournalHead);
 
 
 /**
@@ -198,7 +199,7 @@ router.post("/head/create", checkPermission("JOURNAL:WRITE"), JournalController.
  *         description: Updated successfully
  */
 
-router.put("/head/:journalHeadId", checkPermission("JOURNAL:WRITE"), JournalController.updateJournalHead);
+router.put("/head/:journalHeadId", checkPermission("ACCOUNT_GROUP:WRITE"), JournalController.updateJournalHead);
 
 
 /**
@@ -219,7 +220,7 @@ router.put("/head/:journalHeadId", checkPermission("JOURNAL:WRITE"), JournalCont
  *         description: Deleted successfully
  */
 
-router.delete("/head/:journalHeadId", checkPermission("JOURNAL:WRITE"), JournalController.deleteJournalHead);
+router.delete("/head/:journalHeadId", checkPermission("ACCOUNT_GROUP:WRITE"), JournalController.deleteJournalHead);
 
 
 /**
@@ -240,7 +241,7 @@ router.delete("/head/:journalHeadId", checkPermission("JOURNAL:WRITE"), JournalC
  *         description: Journal Head
  */
 
-router.get("/head/:journalHeadId", checkPermission("JOURNAL:VIEW"), JournalController.getJournalHeadById);
+router.get("/head/:journalHeadId", checkModuleAccess(...LOOKUP_MODULES.ledgerAccounts), JournalController.getJournalHeadById);
 
 
 /**
@@ -275,7 +276,7 @@ router.get("/head/:journalHeadId", checkPermission("JOURNAL:VIEW"), JournalContr
  *         description: Journal Heads List
  */
 
-router.get("/heads", checkPermission("JOURNAL:VIEW"), JournalController.listJournalHeads);
+router.get("/heads", checkModuleAccess(...LOOKUP_MODULES.ledgerAccounts), JournalController.listJournalHeads);
 
 
 
@@ -396,6 +397,10 @@ router.post("/create", checkPermission("JOURNAL:WRITE"), auditLog({ module: "JOU
  */
 
 router.get("/all", checkPermission("JOURNAL:VIEW"), JournalController.listJournals);
+
+// Sale and purchase invoices a journal can refer to
+router.get("/payment-accounts", checkPermission("JOURNAL:VIEW", "JOURNAL:WRITE"), JournalController.listPaymentAccounts);
+router.get("/reference-invoices", checkPermission("JOURNAL:VIEW", "JOURNAL:WRITE"), JournalController.listReferenceInvoices);
 
 
 /**

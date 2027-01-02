@@ -7,6 +7,8 @@ import { LedgerService } from "../accounting/ledger/ledger.service";
 // import { lookupAgencyGstin } from "../gst/ewaybill.client";
 import { emptyGstMetadata, type AgencyGstMetadata } from "../gst/gstin-details";
 import { resolveAgencyCreditTerms } from "./agency-credit";
+import { readBranchIds, requireActiveBranches, requireAgencyMovable } from "../branch/master-branch";
+import { assignedBranchIds } from "../../core/branchAccess.util";
 
 export type AgencyBranchInput = {
     branchId: string;
@@ -125,29 +127,12 @@ export class AgencyService {
             }
         }
 
-        if(payload.branches && payload.branches.length > 0) {
-            const uniqueBranchIds = [...new Set(payload.branches.map(b => b.branchId))];
-
-            if(uniqueBranchIds.length !== payload.branches.length) {
-                throw new ApiError("Duplicate branch entries are not allowed", 400);
-            }
-
-            const validBranches = await prisma.branch.findMany({
-                where: {
-                    id: {
-                        in: uniqueBranchIds
-                    },
-                    isActive: true
-                },
-                select: {
-                    id: true
-                }
-            });
-
-            if(validBranches.length !== uniqueBranchIds.length){
-                throw new ApiError("One or more branches are invalid or inactive", 400);
-            }
-        }
+        const branchIds = readBranchIds(payload);
+        await requireActiveBranches(prisma, branchIds);
+        payload.branches = branchIds.map((branchId) => ({
+            branchId,
+            openingBalance: payload.branches?.find((row) => row.branchId === branchId)?.openingBalance ?? 0,
+        }));
 
         if (
             payload.pinCode &&
@@ -235,9 +220,7 @@ export class AgencyService {
 
             const ledgerBranchIds = payload.branches?.length
                 ? payload.branches.map((branch) => branch.branchId)
-                : actor.branchId
-                    ? [actor.branchId]
-                    : [];
+                : assignedBranchIds(actor);
 
             if (ledgerBranchIds.length > 0) {
                 await LedgerService.ensureAgencyLedgers(
@@ -253,27 +236,11 @@ export class AgencyService {
         return agency;
     }
 
-    static async getAllAgencies(
-        actor: any, 
-        query?: {
-            search?: string;
-            type?: AgencyType;
-            branch?: string;
-            page?: number;
-            limit?: number;
-            export?: boolean;
-        }
-    ) {
-        if(!actor?.id) {
-            throw new ApiError("Unauthorized", 401);
-        }
-
+    /** Filters of the agency list. The KPI cards use the same ones. */
+    static listWhere(query?: { search?: string; type?: AgencyType; branch?: string; branchId?: string }) {
         const search = query?.search?.trim();
         const branch = query?.branch?.trim();
         const type = query?.type;
-        const page = query?.page || 1;
-        const limit = query?.limit || 100;
-        const skip = (page - 1) * limit;
 
         const where = {
             isActive: true,
@@ -287,6 +254,11 @@ export class AgencyService {
                     { contactPerson: { contains: search, mode: "insensitive" as const } },
                     { mobileNumber: { contains: search, mode: "insensitive" as const } }
                 ]
+            }),
+
+            // AND keeps this separate from the name/code filter on branches below.
+            ...(query?.branchId && {
+                AND: [{ branches: { some: { branchId: query.branchId, isActive: true } } }]
             }),
 
             ...(branch && {
@@ -303,6 +275,31 @@ export class AgencyService {
                 }
             })
         };
+
+        return where;
+    }
+
+    static async getAllAgencies(
+        actor: any, 
+        query?: {
+            search?: string;
+            type?: AgencyType;
+            branch?: string;
+            branchId?: string;
+            page?: number;
+            limit?: number;
+            export?: boolean;
+        }
+    ) {
+        if(!actor?.id) {
+            throw new ApiError("Unauthorized", 401);
+        }
+
+        const page = query?.page || 1;
+        const limit = query?.limit || 100;
+        const skip = (page - 1) * limit;
+
+        const where = this.listWhere(query);
 
         const [agencies, total] = await Promise.all([
             prisma.agency.findMany({
@@ -439,6 +436,7 @@ export class AgencyService {
                 branches: {
                     select: {
                         id: true,
+                        branchId: true,
                         openingBalance: true,
                         isActive: true,
                         branch: {
@@ -466,6 +464,7 @@ export class AgencyService {
             ...agency,
             branches: agency.branches.map((ab) => ({
                 agencyBranchId: ab.id,
+                branchId: ab.branchId,
                 openingBalance: ab.openingBalance,
                 isActive: ab.isActive,
                 branch: ab.branch,
@@ -540,31 +539,10 @@ export class AgencyService {
 
         // Branches
         if(payload.branches) {
-            if(payload.branches.length === 0) {
-                throw new ApiError("At least one branch is required", 400);
-            }
-
-            const uniqueBranchIds = [...new Set(payload.branches.map(b => b.branchId))];
-
-            if(uniqueBranchIds.length !== payload.branches.length) {
-                throw new ApiError("Duplicate branch entries are not allowed", 400);
-            }
-
-            const validBranches = await prisma.branch.findMany({
-                where: {
-                    id: {
-                        in: uniqueBranchIds
-                    },
-                    isActive: true,
-                },
-                select: {
-                    id: true,
-                }
-            });
-
-            if(validBranches.length !== uniqueBranchIds.length){
-                throw new ApiError("One or more branches are invalid or inactive", 400);
-            }
+            const branchIds = readBranchIds({ branches: payload.branches });
+            await requireActiveBranches(prisma, branchIds);
+            await requireAgencyMovable(prisma, agencyId, branchIds);
+            payload.branches = [payload.branches.find((b) => b.branchId === branchIds[0])!];
         };
 
         if (
@@ -656,18 +634,30 @@ export class AgencyService {
 
             if(payload.branches) {
                 await tx.agencyBranch.deleteMany({
-                    where: { agencyId }
+                    where: {
+                        agencyId,
+                        branchId: { notIn: payload.branches.map((b) => b.branchId) }
+                    }
                 });
 
-                await tx.agencyBranch.createMany({
-                    data: payload.branches.map((b) => ({
-                        agencyId,
-                        branchId: b.branchId,
-                        openingBalance: b.openingBalance ?? 0,
-                        isActive: true,
-                    })),
-                    skipDuplicates: true,
-                });
+                // Keep the stored opening balance when an edit only resends the branch.
+                for (const b of payload.branches) {
+                    await tx.agencyBranch.upsert({
+                        where: { agencyId_branchId: { agencyId, branchId: b.branchId } },
+                        update: {
+                            isActive: true,
+                            ...(b.openingBalance !== undefined && b.openingBalance !== null
+                                ? { openingBalance: b.openingBalance }
+                                : {}),
+                        },
+                        create: {
+                            agencyId,
+                            branchId: b.branchId,
+                            openingBalance: b.openingBalance ?? 0,
+                            isActive: true,
+                        },
+                    });
+                }
             }
 
             const existingBranches = payload.branches
@@ -686,9 +676,7 @@ export class AgencyService {
                 ? payload.branches.map((branch) => branch.branchId)
                 : existingBranches.length > 0
                     ? existingBranches.map((branch) => branch.branchId)
-                    : actor.branchId
-                        ? [actor.branchId]
-                        : [];
+                    : assignedBranchIds(actor);
 
             if (ledgerBranchIds.length > 0) {
                 await LedgerService.ensureAgencyLedgers(

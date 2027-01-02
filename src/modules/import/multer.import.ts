@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from "async_hooks";
+import type { RequestHandler } from "express";
+import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
 import { Express } from "express";
 import { PurchaseService } from "../purchase/purchase.service";
@@ -620,7 +623,7 @@ console.log("Rows To Import:", rowsToImport.length);
 }
 
 
-export const importExcel = multer({
+const upload = multer({
 
     storage:
         multer.memoryStorage(),
@@ -671,3 +674,18 @@ export const importExcel = multer({
     }
 
 });
+
+/** Multer finishes in a stream callback, which loses the request's branch scope. */
+export const importExcel = {
+    single: (field: string): RequestHandler => (req, res, next) =>
+        upload.single(field)(req, res, AsyncLocalStorage.bind((error?: unknown) => {
+            if (error) return next(error);
+            const actor = (req as any).user;
+            const branchId = req.body?.branchId;
+            // Form fields are only readable now, after the shared body check has run.
+            if (branchId && actor?.branchAccessType !== "ALL" && !(actor?.branchIds || [actor?.branchId]).includes(branchId)) {
+                return next(new ApiError("You do not have access to this branch's data", 403));
+            }
+            next();
+        }))
+};

@@ -492,10 +492,21 @@ export const outstandingAgingColumns = (
     },
 ];
 
+/** Reverse-charge invoices also show how the net amount of the row was reached. */
+const particularWithRcm = (row: any) => {
+    if (!row.rcm) return row.particular;
+    const purchase = row.rcm.type === "PURCHASE";
+    const [main, reverse] = purchase ? ["Cr", "Dr"] : ["Dr", "Cr"];
+    const amount = (value: number) => Number(value).toFixed(2);
+    return `${row.particular} (${purchase ? "Purchase" : "Sale"} with GST ${amount(row.rcm.invoiceTotal)} ${main}, ` +
+        `less reverse GST ${amount(row.rcm.reverseGst)} ${reverse}, ` +
+        `net ${purchase ? "payable" : "receivable"} ${amount(row.rcm.netAmount)} ${main})`;
+};
+
 export const accountingLedgerColumns = [
     { header: "Date", key: "date" },
     { header: "Voucher No", key: "voucherNo" },
-    { header: "Particular", key: "particular" },
+    { header: "Particular", key: "particular", value: particularWithRcm },
     { header: "Debit", key: "debit" },
     { header: "Credit", key: "credit" },
     { header: "Balance", key: "balance" }

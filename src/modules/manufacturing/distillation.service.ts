@@ -13,11 +13,13 @@ import {
     VoucherType,
 } from "@prisma/client";
 import { prisma } from "../../config/db";
+import { assertBranchAccess } from "../../core/branchAccess.util";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { assertPositiveDensity, getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
+import { assignProductToBranches } from "../branch/master-branch";
 
 type DistillationItemInput = {
     productId: string;
@@ -91,9 +93,7 @@ export class DistillationService {
     }
 
     private static branch(actor: any, branchId: string) {
-        if (actor.branchAccessType !== "ALL" && actor.branchId !== branchId) {
-            throw new ApiError("Forbidden: You do not have access to this branch", 403);
-        }
+        assertBranchAccess(actor, branchId, "Forbidden: You do not have access to this branch");
     }
 
     private static async refreshStatus(tx: any, distillation: any) {
@@ -162,7 +162,8 @@ export class DistillationService {
         tx: any,
         actor: any,
         line: WastageLineInput,
-        unit: ProductUnit
+        unit: ProductUnit,
+        branchId: string
     ) {
         if (!line.isNewProduct && line.productId) {
             const product = await tx.product.findUnique({ where: { id: line.productId } });
@@ -188,6 +189,7 @@ export class DistillationService {
             },
         });
         await ProductLedgerService.getOrCreateProductLedger(product.id, tx);
+        await assignProductToBranches(tx, product.id, [branchId]);
         return product;
     }
 
@@ -201,7 +203,7 @@ export class DistillationService {
         const created: any[] = [];
         for (const line of wastages) {
             const unit = line.unit || distillation.outputUnit || ProductUnit.KG;
-            const product = await this.resolveOrCreateWastageProduct(tx, actor, line, unit);
+            const product = await this.resolveOrCreateWastageProduct(tx, actor, line, unit, distillation.branchId);
             const batchNo = `DST-WST-${Date.now()}-${created.length + 1}`;
             const batch = await InventoryService.addStock(tx, {
                 branchId: distillation.branchId,
@@ -644,6 +646,7 @@ export class DistillationService {
                     },
                 });
                 productId = product.id;
+                await assignProductToBranches(tx, product.id, [existing.branchId]);
             }
             if (!productId) throw new ApiError("Output product is required", 400);
             await ProductLedgerService.getOrCreateProductLedger(productId, tx);

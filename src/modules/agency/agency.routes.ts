@@ -1,11 +1,27 @@
 import { Router } from "express";
 import * as AgencyController from "./agency.controller";
-import { authMiddleware, checkPermission } from "../../core/middleware/auth";
+import { authMiddleware, checkModuleAccess, checkPermission } from "../../core/middleware/auth";
+import { LOOKUP_MODULES } from "../../core/permissions";
 import { auditLog } from "../accessLog";
+import * as ListKpis from "../listKpis/listKpis.controller";
 
 const router = Router();
 
 router.use(authMiddleware);
+
+/** Totals for the cards above the list. */
+router.get(
+    "/kpis",
+    checkPermission("AGENCY:VIEW"),
+    ListKpis.agencyKpis
+);
+
+/** Figures of the Outstanding report, so that report's access is needed. */
+router.get(
+    "/outstanding-kpis",
+    checkPermission("OUTSTANDING_REPORT:VIEW"),
+    ListKpis.agencyOutstandingKpis
+);
 
 /**
  * @openapi
@@ -164,7 +180,7 @@ router.post(
 
 router.get(
     "/all",
-    checkPermission("AGENCY:VIEW"),
+    checkModuleAccess(...LOOKUP_MODULES.agencies),
     AgencyController.getAllAgencies
 )
 

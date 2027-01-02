@@ -1,6 +1,6 @@
 import { OutstandingType, ProductUnit, TransactionDirection } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { resolveBranchFilter } from "../../core/utils/branch-filter";
+import { branchIdFilter } from "../../core/branchAccess.util";
 import { getSalesRegisterSummary } from "../reports/register-summary";
 import { prisma } from "../../config/db";
 import { RBACService } from "../rbac/rbac.service";
@@ -12,6 +12,7 @@ import { ProductLedgerService } from "../accounting/productLedger/productLedger.
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { TransactionService } from "../transaction/transac.service";
 import { JournalService } from "../journal/journal.service";
+import { RcmService, readFlag } from "../rcm/rcm.service";
 import { buildSaleNarration } from "../../core/utils/narration";
 import {
     attachmentPublicMeta,
@@ -152,6 +153,8 @@ type CreateSalesPayload = {
     tcsAmount?: number;
     tcsCategoryId?: string | null;
     applyAdvance?: boolean | string | number | null;
+    /** Reverse charge: the customer is billed without the GST. */
+    isRcm?: boolean | string | number | null;
     voucherDate?: string;
     approvedAt?: string;
 
@@ -553,10 +556,13 @@ export class SalesService {
         const grandTotal = money(subtotalAmount + totalGSTAmount + roundOffAmount + tcsAmount);
         const invoiceNo = payload.invoiceNo?.trim()
             || await this.generateInvoiceNo(processedItems[0].assetName, "ASSET");
+        const isRcm = readFlag(payload.isRcm);
+        if (isRcm) await RcmService.assertAccountsExist(prisma);
 
-        return prisma.sale.create({
+        const sale = await prisma.sale.create({
             data: {
                 salesOrderId: order.id,
+                isRcm,
                 applyAdvance: TransactionService.readApplyAdvance(payload.applyAdvance),
                 agencyId: payload.agencyId,
                 branchId: payload.branchId,
@@ -593,6 +599,8 @@ export class SalesService {
                 salesOrder: { include: { items: true } }
             }
         });
+        if (isRcm) await RcmService.sync(prisma, { type: "SALE", id: sale.id }, actor.id);
+        return sale;
     }
 
     static async createSale(
@@ -1076,11 +1084,16 @@ export class SalesService {
             grandTotal, "grandTotal", 2, invoiceNo, true
         )!;
 
+        const isRcm = readFlag(payload.isRcm);
+        if (isRcm) await RcmService.assertAccountsExist(prisma);
+
         /**
          * Create sales record
         */
         const sale = await prisma.sale.create({
             data: {
+                isRcm,
+
                 agencyId: payload.agencyId,
 
                 branchId: payload.branchId,
@@ -1328,6 +1341,7 @@ export class SalesService {
                 referenceLabel: finalSale.invoiceNo
             });
         }
+        if (isRcm) await RcmService.sync(prisma, { type: "SALE", id: finalSale.id }, actor.id);
 
         return finalSale;
     }
@@ -1360,15 +1374,12 @@ export class SalesService {
         const isExport = Boolean(query?.export);
 
         const search = query?.search?.trim();
-        const branchId = resolveBranchFilter(actor, query?.branchId);
 
         const where: any = {
             ...(
                 query?.status && { status: query.status }
             ),
-            ...(
-                branchId && { branchId }
-            ),
+            ...branchIdFilter(actor, query?.branchId),
             ...((query?.fromDate || query?.toDate) && {
                 invoiceDate: {
                     ...(query.fromDate && { gte: query.fromDate }),
@@ -1484,7 +1495,7 @@ export class SalesService {
             advanceAdjustment: await TransactionService.describeInvoiceAdvance({
                 status: sale.status,
                 applyAdvance: sale.applyAdvance === true,
-                invoiceTotal: Number(sale.grandTotal),
+                invoiceTotal: TransactionService.saleBillValue(sale),
                 agencyId: sale.agencyId,
                 branchId: sale.branchId,
                 direction: TransactionDirection.INWARD,
@@ -1922,7 +1933,7 @@ export class SalesService {
             // STEP 3: Update Agency Outstanding (Race Safe)
             // ========================================================
 
-            const invoiceTotal = Number(lockedSale.grandTotal);
+            const invoiceTotal = TransactionService.saleBillValue(lockedSale);
 
             let existing =
                 await tx.agencyOutstanding.findUnique({
@@ -2029,6 +2040,9 @@ export class SalesService {
             });
 
             await LedgerService.postSaleApproval(tx, lockedSale.id);
+            if (lockedSale.isRcm) {
+                await RcmService.approve(tx, { type: "SALE", id: lockedSale.id }, actor.id);
+            }
 
             /**
              * STEP 4:
@@ -2087,7 +2101,7 @@ export class SalesService {
             throw new ApiError("Only pending sales can be rejected", 400);
         }
 
-        return prisma.sale.update({
+        const rejected = await prisma.sale.update({
             where: {
                 id: saleId
             },
@@ -2098,6 +2112,8 @@ export class SalesService {
                 remarks: remarks?.trim()
             }
         });
+        await RcmService.reject(prisma, { type: "SALE", id: saleId }, actor.id);
+        return rejected;
     }
 
     static async updateSale(
@@ -2410,6 +2426,10 @@ export class SalesService {
                     voucherType:
                         "SALE",
 
+                    ...(payload.isRcm !== undefined
+                        ? { isRcm: readFlag(payload.isRcm) }
+                        : {}),
+
                     otherReference:
                         payload.otherReference !== undefined
                             ? payload.otherReference.trim()
@@ -2637,6 +2657,9 @@ export class SalesService {
                     data: itemsData
                 });
             }
+
+            // The amounts, the date or the tick may have changed.
+            await RcmService.sync(tx, { type: "SALE", id: saleId }, actor.id);
 
             /**
              * Return updated sale
