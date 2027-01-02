@@ -64,11 +64,19 @@ export class ProductService {
                 400
             )
         }
+        const densityInput = payload.density as number | string | null | undefined;
+        const density = densityInput == null || String(densityInput).trim() === ""
+            ? 1
+            : assertPositiveDensity(densityInput);
+        const gstInput = payload.applicableGST as number | string | null | undefined;
+        const applicableGST = gstInput == null || String(gstInput).trim() === ""
+            ? 18
+            : Number(gstInput);
         const normalizedPrice = Number(payload.sellPricePerUnit);
         let sellPriceLTR: number | null = null;
 
         if (
-            payload.density &&
+            density &&
             (payload.baseUnit === ProductUnit.KG || payload.baseUnit === ProductUnit.MT)
         ) {
             const pricePerKG =
@@ -80,12 +88,10 @@ export class ProductService {
                 Number(
                     (
                         pricePerKG *
-                        payload.density
+                        density
                     ).toFixed(2)
                 );
         }
-        if (payload.density != null) assertPositiveDensity(payload.density);
-
         /**
          * If operational unit is LTR
          * density becomes mandatory
@@ -94,7 +100,7 @@ export class ProductService {
             ((payload.baseUnit || ProductUnit.KG) === ProductUnit.KG ||
                 (payload.baseUnit || ProductUnit.KG) === ProductUnit.MT) &&
             (payload.operationalUnit || "LTR") === "LTR" &&
-            !payload.density
+                !density
         ) {
             throw new ApiError(
                 "Density is required for KG to LTR conversion products",
@@ -108,11 +114,11 @@ export class ProductService {
                 400
             );
         }
-        assertApplicableGst(payload.applicableGST);
+        assertApplicableGst(applicableGST);
         /**
          * Delta --> Preview LTR
          */
-        const previewLTR = payload.density ? convertKGToLTR(1000, payload.density) : null;
+        const previewLTR = convertKGToLTR(1000, density);
 
         const productType = payload.productType || ProductType.PURCHASED;
         const usageType = payload.usageType === ProductUsage.WASTAGE
@@ -132,9 +138,9 @@ export class ProductService {
                     description: payload.description?.trim() || null,
                     disclaimer: payload.disclaimer?.trim() || null,
                     hsnNo: payload.hsnNo,
-                    applicableGST: payload.applicableGST,
+                    applicableGST,
                     baseUnit: payload.baseUnit || "KG",
-                    density: payload.density,
+                    density,
                     operationalUnit: payload.operationalUnit || "LTR",
                     minimumStockKG: payload.minimumStockKG,
                     openingStockKG: payload.openingStockKG || 0,
@@ -198,10 +204,10 @@ export class ProductService {
 
         return {
             ...product,
-            conversionPreview: payload.density ? {
+            conversionPreview: {
                 sampleKg: 1000,
                 equivalentLtr: previewLTR!,
-            } : null
+            }
         }
     }
 

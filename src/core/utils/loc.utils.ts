@@ -27,9 +27,9 @@ export const isValidIndianPincode = (
 const compactPhone = (value?: string) =>
     (value || "").replace(/[\s-]/g, "");
 
-// Indian mobile: exactly 10 digits starting 6-9. Spaces and hyphens
-// are ignored. Blank is allowed (the field is optional).
-export const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
+// The ERP validates the entered mobile format by length only: exactly
+// 10 digits after ignoring spaces and hyphens. Blank is allowed (optional field).
+export const INDIAN_MOBILE_REGEX = /^\d{10}$/;
 
 export const isValidIndianMobileNumber = (
     mobileNumber?: string
