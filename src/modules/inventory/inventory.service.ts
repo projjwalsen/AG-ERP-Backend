@@ -1,6 +1,7 @@
 import { Prisma, ProductUnit } from "@prisma/client";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { prisma } from "../../config/db";
+import { branchIdFilter, resolveRequestedBranchId } from "../../core/branchAccess.util";
 import { getAvailableQuantityForUnit, getStockQuantities } from "../../core/utils/density.utils";
 
 type InventoryTxCache = {
@@ -682,11 +683,10 @@ export class InventoryService {
         const page = query?.page || 1;
         const limit = query?.limit || 20;
         const skip = (page - 1) * limit;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
 
         const where = {
-            ...(
-                query?.branchId && { branchId: query.branchId }
-            ),
+            ...branchIdFilter(actor, branchId),
             ...(
                 query?.productId && { productId: query.productId }
             ),
@@ -755,6 +755,7 @@ export class InventoryService {
 
         return {
             data: formattedBatches,
+            filters: { branchId: branchId || null },
             meta: {
                 total,
                 page,
@@ -784,6 +785,8 @@ export class InventoryService {
         const page = query?.page || 1;
         const limit = query?.limit || 20;
         const skip = (page - 1) * limit;
+        const branchId = resolveRequestedBranchId(actor, query?.branchId);
+        const search = query?.search?.trim();
 
         const productWhere: any = {
             ...(query?.productId && {
@@ -794,11 +797,11 @@ export class InventoryService {
                 branches: { some: { branchId: query.branchId, isActive: true } }
             }),
 
-            ...(query?.search && {
+            ...(search && {
                 OR: [
                     {
                         name: {
-                            contains: query.search,
+                            contains: search,
                             mode: "insensitive"
                         }
                     }
@@ -826,6 +829,27 @@ export class InventoryService {
                 where: productWhere
             })
         ]);
+
+        // KPIs cover all products matching the active filters, independent of pagination.
+        const inStockBatchWhere: any = {
+            isActive: true,
+            availableQtyKG: { gt: 0 },
+            product: {
+                isActive: true,
+                ...(query?.productId ? { id: query.productId } : {}),
+                ...(search ? { name: { contains: search, mode: "insensitive" } } : {})
+            },
+            ...branchIdFilter(actor, branchId)
+        };
+        const activeInStockBatches = await prisma.inventoryBatch.findMany({
+            where: inStockBatchWhere,
+            select: { productId: true, availableQtyKG: true, purchasePrice: true }
+        });
+        const inventoryValue = Number(activeInStockBatches.reduce(
+            (sum, batch) => sum + Number(batch.availableQtyKG) * Number(batch.purchasePrice),
+            0
+        ).toFixed(2));
+        const activeInStockProducts = new Set(activeInStockBatches.map(batch => batch.productId)).size;
 
         const data = await Promise.all(
             products.map(async (product) => {
@@ -882,6 +906,12 @@ export class InventoryService {
         );
         return {
             data,
+            summary: {
+                totalProducts: total,
+                inventoryValue,
+                activeInStockProducts
+            },
+            filters: { branchId: branchId || null },
             meta: {
                 total,
                 page,

@@ -16,6 +16,7 @@ export const getDashboardKPIs = async (
             await KPIService.getDashboardKPIs(
                 actor,
                 {
+                    period: req.query.period as string,
 
                     branchId:
                         req.query.branchId as string,

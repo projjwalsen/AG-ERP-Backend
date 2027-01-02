@@ -53,6 +53,9 @@ export function resolveRequestedBranchId(
     } | null | undefined,
     requested?: string | null
 ): string | undefined {
+    if (requested != null && typeof requested !== "string") {
+        throw new ApiError("branchId must be a single branch ID", 400);
+    }
     const branchId = requested?.trim() || undefined;
     if (branchId) {
         assertBranchAccess(actor, branchId);

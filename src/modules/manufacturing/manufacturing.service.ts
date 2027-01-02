@@ -11,7 +11,7 @@ import {
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
 import { assertBranchAccess } from "../../core/branchAccess.util";
-import { getAvailableQuantityForUnit } from "../../core/utils/density.utils";
+import { assertPositiveDensity, getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
@@ -104,9 +104,7 @@ export class ManufacturingService {
             if (item.productId === input.outputProductId) {
                 throw new ApiError("Composition cannot include the output product", 400);
             }
-            if (item.density != null && !(Number(item.density) > 0)) {
-                throw new ApiError("Density must be greater than 0 when provided", 400);
-            }
+            if (item.density != null) assertPositiveDensity(item.density);
             const key = `${item.productId}:${item.batchId}`;
             if (batchKeys.has(key)) {
                 throw new ApiError("Duplicate product+batch rows are not allowed; merge quantities into one row", 400);
@@ -200,6 +198,7 @@ export class ManufacturingService {
             if (!(density != null && density > 0)) {
                 throw new ApiError(`Density is required for product ${product.name}`, 400);
             }
+            assertPositiveDensity(density, `Density for product ${product.name}`);
 
             const qty = roundQty(Number(item.quantity));
             const available = getAvailableQuantityForUnit(batch.availableQtyKG, batch.availableQtyLTR, item.unit);

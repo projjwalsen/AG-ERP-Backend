@@ -4,6 +4,11 @@ import { PurchaseService } from "./purchase.service";
 import { purchaseExportColumns } from "../exports/purchase.export";
 import { exportModuleList, isExportQuery } from "../exports/export-meta";
 import { parseISTDateRange } from "../../core/utils/loc.utils";
+import { exportColumnOptions, exportTotalLabelColumn, selectExportColumns } from "../exports/export-column-selection";
+
+export const getPurchaseExportColumns = (_req: Request, res: Response) => {
+    return res.status(200).json({ success: true, data: exportColumnOptions(purchaseExportColumns) });
+};
 
 export const createPurchase = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -94,6 +99,7 @@ export const getAllPurchases = async (req: Request, res: Response, next: NextFun
         const actor = (req as any).user;
         const { page, limit, branchId, status, voucherType, search, path, fromDate, toDate } = (req as any).query;
         const isExport = isExportQuery(req.query.export);
+        const columns = isExport ? selectExportColumns(purchaseExportColumns, req.query.columns) : undefined;
         const dateRange = parseISTDateRange(
             fromDate ? String(fromDate) : undefined,
             toDate ? String(toDate) : undefined
@@ -116,9 +122,9 @@ export const getAllPurchases = async (req: Request, res: Response, next: NextFun
                 filename: `purchases_${Date.now()}`,
                 title: "PURCHASE REGISTER",
                 sheetName: "Purchase Register",
-                columns: purchaseExportColumns,
+                columns,
                 data: purchases.data,
-                totalLabelColumn: 1,
+                totalLabelColumn: exportTotalLabelColumn(columns),
                 period: fromDate || toDate ? `${fromDate || "Start"} to ${toDate || "Till date"}` : undefined,
                 filters: { Search: search, Status: status, "Voucher Type": voucherType, Branch: branchId }
             });

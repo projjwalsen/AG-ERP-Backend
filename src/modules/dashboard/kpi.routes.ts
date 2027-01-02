@@ -15,6 +15,16 @@ router.use(authMiddleware);
  *       Returns the dashboard overview including KPI summary,
  *       branch-wise revenue graph, stock distribution and
  *       recent approved transactions.
+ *       Purchase and Sale KPIs sum stored grandTotal for APPROVED invoices by
+ *       invoiceDate, using inclusive IST date boundaries and the same aggregation
+ *       as the registers. Omitted date bounds are open. data.registerSummaries
+ *       provides invoice counts and tax breakdowns; data.registerFilters provides
+ *       the matching fromDate, toDate, branchId and APPROVED status for drill-down.
+ *       Revenue, recent activity and monthly earnings use transactionDate.
+ *       Inventory, outstanding balances, stock distribution and active users
+ *       are current branch snapshots, identified by data.metricScopes.
+ *       data.filters reports the resolved period and dates; data.filterOptions
+ *       contains period choices, accessible active branches and allowAllBranches.
  *
  *     tags:
  *       - Dashboard
@@ -23,6 +33,13 @@ router.use(authMiddleware);
  *       - bearerAuth: []
  *
  *     parameters:
+ *       - in: query
+ *         name: period
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [ALL, LAST_FINANCIAL_YEAR, LAST_QUARTER, LAST_MONTH, TODAY, CUSTOM]
+ *         description: All history, previous completed Apr-Mar financial year, previous completed calendar quarter, previous calendar month, today in IST, or custom dates. Defaults to ALL. Explicit CUSTOM requires both dates. Other explicit presets reject supplied dates.
  *       - in: query
  *         name: branchId
  *         required: false
@@ -36,7 +53,7 @@ router.use(authMiddleware);
  *         schema:
  *           type: string
  *           format: date
- *         description: Filter dashboard from this date
+ *         description: Inclusive IST start for CUSTOM. Legacy callers may supply date bounds without period.
  *
  *       - in: query
  *         name: endDate
@@ -44,7 +61,7 @@ router.use(authMiddleware);
  *         schema:
  *           type: string
  *           format: date
- *         description: Filter dashboard till this date
+ *         description: Inclusive IST end for CUSTOM. Omitted legacy date bounds are open.
  *
  *     responses:
  *       200:

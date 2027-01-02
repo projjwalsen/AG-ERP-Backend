@@ -1,5 +1,6 @@
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { actorBranchWhere } from "../../core/branchAccess.util";
 import { getGSTStateCode, isValidIndianPincode, isValidTenDigitPhone } from "../../core/utils/loc.utils";
 import { normalizeCode } from "../rbac/rbac.service";
 
@@ -194,11 +195,9 @@ export class BranchService {
             where: {
                 isActive: true,
                 /** If actor have branchId === null then its OWNER or Super Acceess
-                 *  so If branchAccessType is ALL then also return all branches, otherwise return only assigned branch
+                 *  so If branchAccessType is ALL then also return all branches, otherwise return only assigned branches
                  */
-                ...(actor.branchAccessType === "SELECTED"
-                    ? { id: { in: actor.branchIds?.length ? actor.branchIds : actor.branchId ? [actor.branchId] : [] } }
-                    : {}),
+                ...actorBranchWhere(actor),
             },
             select: {
                 id: true,

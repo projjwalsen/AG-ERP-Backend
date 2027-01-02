@@ -15,7 +15,7 @@ import {
 import { prisma } from "../../config/db";
 import { assertBranchAccess } from "../../core/branchAccess.util";
 import { ApiError } from "../../core/middleware/errorHandler";
-import { getAvailableQuantityForUnit } from "../../core/utils/density.utils";
+import { assertPositiveDensity, getAvailableQuantityForUnit } from "../../core/utils/density.utils";
 import { InventoryService } from "../inventory/inventory.service";
 import { LedgerService } from "../accounting/ledger/ledger.service";
 import { ProductLedgerService } from "../accounting/productLedger/productLedger.service";
@@ -537,6 +537,7 @@ export class DistillationService {
 
     static async approve(actor: any, id: string, input: ApproveDistillationInput) {
         this.actor(actor);
+        if (input.outputDensity != null) assertPositiveDensity(input.outputDensity, "Output density");
         if (!(Number(input.outputQuantity) > 0)) {
             throw new ApiError("Output quantity must be greater than 0", 400);
         }
@@ -599,8 +600,8 @@ export class DistillationService {
             const unit = input.outputUnit || existing.outputUnit || ProductUnit.KG;
             const outputName = (input.outputProductName?.trim() || existing.outputProductName || "").trim();
             const density =
-                input.outputDensity != null && Number(input.outputDensity) > 0
-                    ? Number(input.outputDensity)
+                input.outputDensity != null
+                    ? assertPositiveDensity(input.outputDensity, "Output density")
                     : null;
 
             const materialCost = round(

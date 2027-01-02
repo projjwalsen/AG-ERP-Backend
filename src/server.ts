@@ -11,6 +11,7 @@ import { swaggerSpec } from './core/docs/swagger';
 import routes from "./routes/index"
 import cookieParser from 'cookie-parser';
 import { ensureAttachmentDirs } from './core/utils/localAttachmentStorage';
+import { validateRequestInput } from './core/middleware/inputValidation';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -61,7 +62,7 @@ app.get('/health', (req, res) => {
 });
 
 
-app.use('/api', routes);
+app.use('/api', validateRequestInput, routes);
 
 
 // Global error handler

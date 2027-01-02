@@ -3,6 +3,7 @@ import { branchIdFilter } from "../../core/branchAccess.util";
 import { DebitCreditNoteSourceType, DebitCreditNoteStatus, DebitCreditNoteType, EntryType, JournalDirection, JournalStatus, LedgerNature, LedgerType, OutstandingType, PaymentMode, PaymentType, ProductUnit, PurchaseStatus, SalesStatus, SettlementType, TransactionDirection, TransactionStatus, VoucherType } from "@prisma/client";
 import { prisma } from "../../config/db";
 import { ApiError } from "../../core/middleware/errorHandler";
+import { assertPositiveDensity } from "../../core/utils/density.utils";
 import { AgencyImportDTO, ExcelRowDTO, GroupedVoucherDTO, JournalImportDTO, ParsedAddressDTO, ProductImportDTO } from "../../core/dto/dto";
 import { AgencyType } from "@prisma/client";
 import { LocationService } from "../meta/meta.loc.service";
@@ -1645,6 +1646,8 @@ export class ImportResolver {
         branchId: string,
         dto: ProductImportDTO
     ) {
+        // Validate before cache lookup so invalid repeated rows cannot be skipped.
+        const density = assertPositiveDensity(dto.density ?? 1);
 
         const normalizedName =
             this.normalizeProductMasterName(
@@ -1656,8 +1659,6 @@ export class ImportResolver {
         if (this.productCache.has(cacheKey)) {
             return this.productCache.get(cacheKey);
         }
-
-        const density = dto.density || 1;
 
         const hasOpeningBalance =
             dto.openingStockKG != null &&

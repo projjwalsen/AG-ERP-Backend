@@ -356,6 +356,13 @@ router.get(
     TransactionController.getAllTransactions
 );
 
+/** Revenue KPI drilldown: approved inward receipts across all payment types. */
+router.get(
+    "/revenue",
+    checkPermission("TRANSACTION:VIEW"),
+    TransactionController.getRevenueTransactions
+);
+
 /**
  * @openapi
  * /api/transactions/outstanding:

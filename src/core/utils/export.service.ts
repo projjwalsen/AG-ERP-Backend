@@ -757,6 +757,8 @@ export class ExcelService {
                     cell.numFmt =
                         "dd-mmm-yyyy";
                 } else if (col.numFmt && raw !== "" && raw !== null && raw !== undefined) {
+                    // Keep formatted amounts/quantities numeric after text truncation.
+                    if (typeof raw === "number" && Number.isFinite(raw)) cell.value = raw;
                     cell.numFmt = col.numFmt;
                 }
 

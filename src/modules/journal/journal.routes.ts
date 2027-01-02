@@ -393,7 +393,7 @@ router.post("/create", checkPermission("JOURNAL:WRITE"), auditLog({ module: "JOU
  *           format: date
  *     responses:
  *       200:
- *         description: Journal List
+ *         description: Journal List with filter-wide summary totals
  */
 
 router.get("/all", checkPermission("JOURNAL:VIEW"), JournalController.listJournals);
